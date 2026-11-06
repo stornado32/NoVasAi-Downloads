@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#11131d">
+  <title>NoVas — приглашение</title>
+  <style>
+    :root{color-scheme:dark;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#11131d;color:#f4f2ff}
+    body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;box-sizing:border-box}
+    main{width:min(100%,520px);box-sizing:border-box;background:#1b1e2b;border:1px solid #34374a;border-radius:24px;padding:28px}
+    .logo{font-size:34px;font-weight:800;letter-spacing:.04em;color:#b8aaff}
+    h1{font-size:26px;margin:12px 0}
+    p{line-height:1.55;color:#c5c6d4}
+    .id{font-family:monospace;color:#75ddc8;overflow-wrap:anywhere}
+    a{display:block;text-align:center;text-decoration:none;padding:14px 18px;border-radius:14px;margin-top:14px;font-weight:700}
+    .primary{background:#9b8cff;color:#171522}
+    .secondary{border:1px solid #77718f;color:#eeeaff}
+    .hint{font-size:13px;color:#999bad}
+  </style>
+</head>
+<body>
+<main>
+  <div class="logo">NoVas</div>
+  <h1>Тебя пригласили в NoVas</h1>
+  <p id="intro">NoVas — интеллектуальный помощник и пространство для приватного общения.</p>
+  <p id="inviter" class="id" hidden></p>
+  <a class="primary" href="https://github.com/stornado32/NoVasAi-Downloads/releases/latest/download/NoVasAi.apk" target="_blank" rel="noopener">Скачать NoVas APK</a>
+  <a id="open-app" class="secondary" href="#" hidden>Открыть приглашение в NoVas</a>
+  <p id="hint" class="hint">После установки вернись на эту страницу и нажми «Открыть приглашение в NoVas», чтобы добавить пригласившего в контакты.</p>
+</main>
+<script>
+(function(){
+  const params = new URLSearchParams(location.search);
+  const token = params.get("invite") || localStorage.getItem("novas_invite");
+  const open = document.getElementById("open-app");
+  const inviter = document.getElementById("inviter");
+  if (!token) {
+    document.getElementById("hint").textContent =
+      "Установочный файл доступен по кнопке выше. Приглашение можно открыть по QR-коду или персональной ссылке.";
+    return;
+  }
+  localStorage.setItem("novas_invite", token);
+  try {
+    let raw = token.replace(/-/g, "+").replace(/_/g, "/");
+    while (raw.length % 4) raw += "=";
+    const payload = JSON.parse(atob(raw));
+    if (payload.inviterId) {
+      inviter.hidden = false;
+      inviter.textContent = "Пригласил пользователь: " + payload.inviterId;
+    }
+  } catch (_) {}
+  open.href = "novas://invite?data=" + encodeURIComponent(token);
+  open.hidden = false;
+})();
+</script>
+</body>
+</html>
