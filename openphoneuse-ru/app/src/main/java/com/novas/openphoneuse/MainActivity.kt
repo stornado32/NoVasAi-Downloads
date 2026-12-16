@@ -669,19 +669,36 @@ private class OpenAiCompatibleClient(endpoint: String, private val apiKey: Strin
             .build()
 
         client.newCall(request).execute().use { response ->
-            val body = extractTextFromLlmStreamOrJson(response.body?.string().orEmpty())
+            val rawBody = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw IllegalStateException("LLM вернул HTTP ${response.code}:${body.take(600)}")
+                throw IllegalStateException("LLM вернул HTTP ${response.code}: ${rawBody.take(600)}")
             }
-            val root = JSONObject(body)
+            if (rawBody.isBlank()) {
+                throw IllegalStateException("LLM вернул пустой ответ")
+            }
+            val isSse = rawBody.lineSequence().any { line ->
+                val t = line.trim()
+                t.startsWith("data:") || t == "data:[DONE]" || t == "[DONE]"
+            }
+            if (isSse) {
+                val streamedText = extractTextFromLlmStreamOrJson(rawBody)
+                if (streamedText.isBlank()) {
+                    throw IllegalStateException("Потоковый ответ LLM не содержит текста: ${rawBody.take(500)}")
+                }
+                return parseDecision(streamedText)
+            }
+            val root = JSONObject(rawBody)
             val content = if (useResponses) {
-                extractResponsesText(root).ifBlank { body }
+                extractResponsesText(root).ifBlank { rawBody }
             } else {
-                root.getJSONArray("choices")
-                    .getJSONObject(0)
-                    .getJSONObject("message")
-                    .get("content")
-                    .let { if (it is String) it else it.toString() }
+                val choice0 = root.optJSONArray("choices")?.optJSONObject(0)
+                val msg = choice0?.optJSONObject("message")
+                val cVal = msg?.opt("content")
+                when {
+                    cVal is String && cVal.isNotBlank() -> cVal
+                    cVal != null && cVal.toString().isNotBlank() && cVal.toString() != "null" -> cVal.toString()
+                    else -> choice0?.optJSONObject("delta")?.optString("content", "").orEmpty()
+                }
             }
             return parseDecision(content)
         }
@@ -741,14 +758,16 @@ private fun extractTextFromLlmStreamOrJson(rawBody: String): String {
                 val c0 = choices.optJSONObject(0)
                 val delta = c0?.optJSONObject("delta")
                 val deltaContent = delta?.optString("content", "") ?: ""
-                if (deltaContent.isNotEmpty() && deltaContent != "null") {
-                    sb.append(deltaContent)
-                } else {
-                    val msgContent = c0?.optJSONObject("message")?.optString("content", "") ?: ""
-                    if (msgContent.isNotEmpty() && msgContent != "null") {
-                        sb.append(msgContent)
-                    }
+                val deltaReasoning = delta?.optString("reasoning_content", "") ?: ""
+                val msgContent = c0?.optJSONObject("message")?.optString("content", "") ?: ""
+                when {
+                    deltaContent.isNotEmpty() && deltaContent != "null" -> sb.append(deltaContent)
+                    msgContent.isNotEmpty() && msgContent != "null" -> sb.append(msgContent)
+                    deltaReasoning.isNotEmpty() && deltaReasoning != "null" -> sb.append(deltaReasoning)
                 }
+            } else {
+                val outText = obj.optString("output_text", "")
+                if (outText.isNotEmpty() && outText != "null") sb.append(outText)
             }
         } catch (_: Exception) {
         }
