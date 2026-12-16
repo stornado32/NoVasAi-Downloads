@@ -28,11 +28,11 @@ class OverlayService : Service() {
         fun start(context: Context, statusText: String = "NVPU · Готов к работе", state: NvpuState = NvpuState.READY) {
             currentStatus = statusText
             currentState = state
-            context.startService(
-                Intent(context, OverlayService::class.java)
-                    .putExtra(EXTRA_STATUS, statusText)
-                    .putExtra(EXTRA_STATE, state.name)
-            )
+            val intent = Intent(context, OverlayService::class.java)
+                .putExtra(EXTRA_STATUS, statusText)
+                .putExtra(EXTRA_STATE, state.name)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
+            else context.startService(intent)
         }
 
         fun updateStatus(context: Context, statusText: String, state: NvpuState = currentState) {
@@ -57,6 +57,8 @@ class OverlayService : Service() {
     private var statusTv: TextView? = null
     private var rightRow: LinearLayout? = null
     private var autoBtn: Button? = null
+    private var modeBtn: Button? = null
+    private var closeBtn: Button? = null
     private var params: WindowManager.LayoutParams? = null
     private var expanded = false
     private var autoHide = true
@@ -68,6 +70,15 @@ class OverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        try {
+            val notif = NvpuRuntime.buildStatusNotification(
+                this,
+                "NVPU оверлей активен",
+                currentStatus,
+                ongoing = true
+            )
+            startForeground(7004, notif)
+        } catch (_: Exception) {}
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         buildView()
         setExpanded(false)
@@ -85,7 +96,7 @@ class OverlayService : Service() {
             }
         }
         applyGlow()
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun glowColor(): Int = when (currentState) {
@@ -97,9 +108,9 @@ class OverlayService : Service() {
     private fun applyGlow() {
         val c = glowColor()
         rootView?.background = GradientDrawable().apply {
-            setColor(Color.parseColor("#F00B0C10"))
+            setColor(Color.parseColor("#F20B0C10"))
             cornerRadius = 24f
-            setStroke(if (expanded) 6 else 5, c)
+            setStroke(if (expanded) 7 else 6, c)
         }
         statusTv?.setTextColor(if (!expanded) c else Color.WHITE)
     }
@@ -109,8 +120,9 @@ class OverlayService : Service() {
         if (autoHide && expanded) mainHandler.postDelayed(hideRunnable, AUTO_HIDE_MS)
     }
 
-    private fun refreshAutoBtn() {
+    private fun refreshButtons() {
         autoBtn?.text = if (autoHide) "Авто" else "Фикс"
+        modeBtn?.text = if (currentState == NvpuState.RUNNING) "Стоп" else "Старт"
     }
 
     private fun setExpanded(exp: Boolean) {
@@ -119,7 +131,7 @@ class OverlayService : Service() {
         expanded = exp
         mainHandler.removeCallbacks(hideRunnable)
         if (exp) {
-            lp.width = (resources.displayMetrics.widthPixels * 0.86f).toInt().coerceAtLeast(320)
+            lp.width = (resources.displayMetrics.widthPixels * 0.92f).toInt().coerceAtLeast(360)
             statusTv?.text = currentStatus
             statusTv?.maxLines = 2
             statusTv?.ellipsize = TextUtils.TruncateAt.END
@@ -130,11 +142,12 @@ class OverlayService : Service() {
         } else {
             lp.width = WindowManager.LayoutParams.WRAP_CONTENT
             rightRow?.visibility = View.GONE
-            statusTv?.text = "›"
-            statusTv?.setPadding(10, 6, 10, 6)
+            statusTv?.text = "NVPU ›"
+            statusTv?.setPadding(12, 8, 12, 8)
             lp.x = 0
-            lp.alpha = 0.85f
+            lp.alpha = 0.90f
         }
+        refreshButtons()
         applyGlow()
         try { wm?.updateViewLayout(v, lp) } catch (_: Exception) {}
     }
@@ -145,37 +158,62 @@ class OverlayService : Service() {
             setPadding(12, 8, 12, 8)
             gravity = Gravity.CENTER_VERTICAL
         }
+
+        // Левая треть (weight = 1f) — статус / свайп / свернуть
         val tv = TextView(this).apply {
             textSize = 12f
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 }
+            setOnClickListener { if (expanded) setExpanded(false) else setExpanded(true) }
         }
         statusTv = tv
 
+        // Правые 2/3 (weight = 2f) — 3 кнопки одинакового размера (каждая weight = 1f)
         val rr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f)
         }
+
         val bAuto = Button(this).apply {
-            textSize = 11f; minimumWidth = 0; minWidth = 0; setPadding(6, 6, 6, 6)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 6 }
+            textSize = 10f; minimumWidth = 0; minWidth = 0; setPadding(4, 6, 4, 6)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 4 }
             setOnClickListener {
                 autoHide = !autoHide
-                refreshAutoBtn()
+                refreshButtons()
                 if (autoHide) resetTimer() else mainHandler.removeCallbacks(hideRunnable)
             }
         }
         autoBtn = bAuto
-        refreshAutoBtn()
+
+        val bMode = Button(this).apply {
+            textSize = 10f; minimumWidth = 0; minWidth = 0; setPadding(4, 6, 4, 6)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 4 }
+            setOnClickListener {
+                if (currentState == NvpuState.RUNNING) {
+                    NvpuRuntime.setState(this@OverlayService, NvpuState.READY, "NVPU · Остановлено пользователем")
+                } else {
+                    NvpuRuntime.setState(this@OverlayService, NvpuState.RUNNING, "NVPU · Активный режим")
+                }
+                refreshButtons()
+                resetTimer()
+            }
+        }
+        modeBtn = bMode
 
         val bClose = Button(this).apply {
-            text = "Закрыть"; textSize = 11f; minimumWidth = 0; minWidth = 0; setPadding(6, 6, 6, 6)
+            text = "Закрыть"; textSize = 10f; minimumWidth = 0; minWidth = 0; setPadding(4, 6, 4, 6)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { stopSelf() }
         }
-        rr.addView(bAuto); rr.addView(bClose)
-        row.addView(tv); row.addView(rr)
+        closeBtn = bClose
+
+        rr.addView(bAuto)
+        rr.addView(bMode)
+        rr.addView(bClose)
+        row.addView(tv)
+        row.addView(rr)
         rightRow = rr
+        refreshButtons()
 
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -193,18 +231,18 @@ class OverlayService : Service() {
         var startY = 0; var downX = 0f; var downY = 0f
         row.setOnTouchListener { _, ev ->
             when (ev.action) {
-                MotionEvent.ACTION_DOWN -> { startY = lp.y; downX = ev.rawX; downY = ev.rawY; if (expanded) resetTimer(); true }
+                MotionEvent.ACTION_DOWN -> { startY = lp.y; downX = ev.rawX; downY = ev.rawY; if (expanded) resetTimer(); false }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = ev.rawX - downX; val dy = ev.rawY - downY
-                    if (!expanded && dx > SWIPE_RIGHT_PX && abs(dy) < 110f) setExpanded(true)
+                    if (!expanded && dx > SWIPE_RIGHT_PX && abs(dy) < 110f) { setExpanded(true); true }
                     else if (expanded && abs(dy) > 12f) {
                         lp.y = (startY + dy.toInt()).coerceAtLeast(24)
                         try { wm?.updateViewLayout(row, lp) } catch (_: Exception) {}
                         resetTimer()
-                    }
-                    true
+                        true
+                    } else false
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { if (expanded) resetTimer(); true }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { if (expanded) resetTimer(); false }
                 else -> false
             }
         }
@@ -216,7 +254,7 @@ class OverlayService : Service() {
         mainHandler.removeCallbacks(hideRunnable)
         isRunning = false
         rootView?.let { try { wm?.removeView(it) } catch (_: Exception) {} }
-        rootView = null; statusTv = null; rightRow = null; autoBtn = null; params = null
+        rootView = null; statusTv = null; rightRow = null; autoBtn = null; modeBtn = null; closeBtn = null; params = null
         super.onDestroy()
     }
 }
