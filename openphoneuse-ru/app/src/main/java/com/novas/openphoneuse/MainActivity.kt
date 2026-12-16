@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -337,7 +338,7 @@ private fun AgentScreen() {
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(visual.bg)
-            .border(1.dp, visual.border, RoundedCornerShape(12.dp))
+            .border(BorderStroke(1.dp, visual.border), RoundedCornerShape(12.dp))
             .padding(10.dp)
     ) {
         Row(
