@@ -468,6 +468,7 @@ private fun AgentScreen() {
                             Toast.makeText(context, "Мост недоступен ($portLabel)", Toast.LENGTH_SHORT).show()
                         }
                 },
+                }
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
             ) {
