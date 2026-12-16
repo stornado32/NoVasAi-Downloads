@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">ОткрытыйПульт</string>
+    <string name="title">ОткрытыйПульт</string>
+    <string name="task_label">Задача для агента</string>
+    <string name="task_hint">Например: открой настройки и найди раздел Wi-Fi</string>
+    <string name="start">Запустить</string>
+    <string name="stop">Остановить</string>
+    <string name="bridge_address">Адрес моста</string>
+    <string name="provider">LLM-провайдер (OpenAI-совместимый)</string>
+    <string name="endpoint">URL API</string>
+    <string name="model">Модель</string>
+    <string name="api_key">API-ключ</string>
+    <string name="step">Текущий шаг</string>
+    <string name="reasoning">Рассуждение агента</string>
+    <string name="action">Выбранное действие</string>
+    <string name="log">Журнал выполнения</string>
+    <string name="connected">Подключён</string>
+    <string name="disconnected">Не подключён</string>
+    <string name="not_selected">не выбран</string>
+</resources>
