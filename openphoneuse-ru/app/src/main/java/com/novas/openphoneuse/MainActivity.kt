@@ -498,6 +498,30 @@ private class OpenAiCompatibleClient(endpoint: String, private val apiKey: Strin
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    private fun extractResponsesText(root: JSONObject): String {
+        val direct = root.optString("output_text", "")
+        if (direct.isNotBlank()) return direct
+        val sb = StringBuilder()
+        val outputArr = root.optJSONArray("output")
+        if (outputArr != null) {
+            for (i in 0 until outputArr.length()) {
+                val item = outputArr.optJSONObject(i) ?: continue
+                val contentArr = item.optJSONArray("content")
+                if (contentArr != null) {
+                    for (j in 0 until contentArr.length()) {
+                        val cObj = contentArr.optJSONObject(j) ?: continue
+                        val txt = cObj.optString("text", "")
+                        if (txt.isNotBlank()) {
+                            if (sb.isNotEmpty()) sb.append("\n")
+                            sb.append(txt)
+                        }
+                    }
+                }
+            }
+        }
+        return sb.toString()
+    }
+
     fun nextAction(
         model: String,
         task: String,
@@ -518,17 +542,35 @@ private class OpenAiCompatibleClient(endpoint: String, private val apiKey: Strin
             Если задача завершена, верни {"reasoning":"...","done":true,"action":{"type":"back"}}.
             Не утверждай, что действие выполнено, пока не увидел результат на экране. Используй только сведения из описания экрана.
         """.trimIndent()
+
         val memoryBlock = if (recentMemory.isBlank()) "" else "\nНедавняя память прошлых шагов:\n$recentMemory"
         val userPrompt = "Задача пользователя: $task\nНомер шага: $step$memoryBlock\nОписание/данные текущего экрана:\n${screen.take(14000)}"
-        val messages = JSONArray()
-            .put(JSONObject().put("role", "system").put("content", systemPrompt))
-            .put(JSONObject().put("role", "user").put("content", userPrompt))
-        val payload = JSONObject()
-            .put("model", model)
-            .put("messages", messages)
-            .put("temperature", 0.2)
+
+        val useResponses = baseUrl.contains("openminds.one", ignoreCase = true) || baseUrl.endsWith("/responses")
+
+        val url = if (useResponses) {
+            if (baseUrl.endsWith("/responses")) baseUrl else "$baseUrl/responses"
+        } else {
+            if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
+        }
+
+        val payload = if (useResponses) {
+            JSONObject()
+                .put("model", model)
+                .put("instructions", systemPrompt)
+                .put("input", userPrompt)
+        } else {
+            val messages = JSONArray()
+                .put(JSONObject().put("role", "system").put("content", systemPrompt))
+                .put(JSONObject().put("role", "user").put("content", userPrompt))
+            JSONObject()
+                .put("model", model)
+                .put("messages", messages)
+                .put("temperature", 0.2)
+        }
+
         val request = Request.Builder()
-            .url(if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions")
+            .url(url)
             .header("Authorization", "Bearer $apiKey")
             .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -539,17 +581,21 @@ private class OpenAiCompatibleClient(endpoint: String, private val apiKey: Strin
             if (!response.isSuccessful) {
                 throw IllegalStateException("LLM вернул HTTP ${response.code}:${body.take(600)}")
             }
-            val content = JSONObject(body)
-                .getJSONArray("choices")
-                .getJSONObject(0)
-                .getJSONObject("message")
-                .get("content")
-                .let { if (it is String) it else it.toString() }
+            val root = JSONObject(body)
+            val content = if (useResponses) {
+                extractResponsesText(root).ifBlank { body }
+            } else {
+                root.getJSONArray("choices")
+                    .getJSONObject(0)
+                    .getJSONObject("message")
+                    .get("content")
+                    .let { if (it is String) it else it.toString() }
+            }
             return parseDecision(content)
         }
     }
 
-    private fun parseDecision(content: String): AgentDecision {
+private fun parseDecision(content: String): AgentDecision {
         val cleaned = content.trim()
             .removePrefix("```json").removePrefix("```")
             .removeSuffix("```").trim()
