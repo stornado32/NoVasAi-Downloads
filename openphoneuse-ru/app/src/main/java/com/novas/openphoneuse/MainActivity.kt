@@ -648,7 +648,7 @@ private class OpenAiCompatibleClient(endpoint: String, private val apiKey: Strin
             JSONObject()
                 .put("model", model)
                 
-                put("stream", true).put("instructions", systemPrompt)
+                .put("stream", true).put("instructions", systemPrompt)
                 .put("input", userPrompt)
         } else {
             val messages = JSONArray()
@@ -657,7 +657,7 @@ private class OpenAiCompatibleClient(endpoint: String, private val apiKey: Strin
             JSONObject()
                 .put("model", model)
                 
-                put("stream", true).put("messages", messages)
+                .put("stream", true).put("messages", messages)
                 .put("temperature", 0.2)
         }
 
@@ -669,7 +669,7 @@ private class OpenAiCompatibleClient(endpoint: String, private val apiKey: Strin
             .build()
 
         client.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
+            val body = extractTextFromLlmStreamOrJson(response.body?.string().orEmpty())
             if (!response.isSuccessful) {
                 throw IllegalStateException("LLM вернул HTTP ${response.code}:${body.take(600)}")
             }
