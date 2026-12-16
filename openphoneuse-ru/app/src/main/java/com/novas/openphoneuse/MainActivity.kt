@@ -329,32 +329,18 @@ private fun AgentScreen() {
     ) {
         Text("NoVasPhoneUse", style = MaterialTheme.typography.headlineMedium)
 
-    val visual = when (bridgeCheckState) {
-        "checking" -> object {
-            val bg = Color(0xFF1E293B)
-            val border = Color(0xFF38BDF8)
-            val dot = Color(0xFF38BDF8)
-            val title = "Проверка"
+        data class BridgeVisual(
+            val bg: Color,
+            val border: Color,
+            val dot: Color,
+            val title: String
+        )
+        val visual = when (bridgeCheckState) {
+            "checking" -> BridgeVisual(Color(0xFF1E293B), Color(0xFF38BDF8), Color(0xFF38BDF8), "Проверка")
+            "ok" -> BridgeVisual(Color(0xFF064E3B), Color(0xFF34D399), Color(0xFF34D399), "Активен")
+            "error" -> BridgeVisual(Color(0xFF7F1D1D), Color(0xFFF87171), Color(0xFFF87171), "Ошибка")
+            else -> BridgeVisual(Color(0xFF1E293B), Color(0xFF64748B), Color(0xFF94A3B8), "Ожидание")
         }
-        "ok" -> object {
-            val bg = Color(0xFF064E3B)
-            val border = Color(0xFF34D399)
-            val dot = Color(0xFF34D399)
-            val title = "Активен"
-        }
-        "error" -> object {
-            val bg = Color(0xFF7F1D1D)
-            val border = Color(0xFFF87171)
-            val dot = Color(0xFFF87171)
-            val title = "Ошибка"
-        }
-        else -> object {
-            val bg = Color(0xFF1E293B)
-            val border = Color(0xFF64748B)
-            val dot = Color(0xFF94A3B8)
-            val title = "Ожидание"
-        }
-    }
 
     Box(
         modifier = Modifier
