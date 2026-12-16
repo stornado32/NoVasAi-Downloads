@@ -268,7 +268,15 @@ private fun AgentScreen() {
                             break
                         }
                         val response = withContext(Dispatchers.IO) {
-                            bridge.action(result.action.getString("type"), result.action)
+                            val actType = result.action.optString("type")
+                            if (actType == "wait") {
+                                val sec = result.action.optDouble("seconds", 0.0)
+                                val ms = if (sec > 0.0) (sec * 1000.0).toLong() else result.action.optLong("ms", 1500L)
+                                kotlinx.coroutines.delay(ms.coerceIn(200L, 15000L))
+                                "{\"status\":\"waited_ms\",\"ms\":${ms.coerceIn(200L, 15000L)}}"
+                            } else {
+                                bridge.action(actType, result.action)
+                            }
                         }
                         recordMemory(step, "$selectedAction ->${response.take(120)}")
                         appendLog("Мост: ${response.take(400)}")
@@ -538,7 +546,7 @@ private class OpenAiCompatibleClient(endpoint: String, private val apiKey: Strin
         val systemPrompt = """
             Ты — агент управления Android-устройством. Отвечай только одним JSON-объектом без Markdown.
             Формат: {"reasoning":"краткое объяснение на русском","done":false,"action":{"type":"tap","x":10,"y":20}}
-            Разрешённые type: tap (x,y), type (text), swipe (x1,y1,x2,y2), back, home, open_app (package_name).
+            Разрешённые type: tap (x,y), double_tap (x,y), long_press (x,y,duration_ms?), type (text), swipe (x1,y1,x2,y2), scroll (direction: up|down|left|right, distance?), wait (seconds?), back, home, recents, notifications, quick_settings, enter, press_key (key), open_app (package_name).
             Если задача завершена, верни {"reasoning":"...","done":true,"action":{"type":"back"}}.
             Не утверждай, что действие выполнено, пока не увидел результат на экране. Используй только сведения из описания экрана.
         """.trimIndent()
@@ -611,12 +619,23 @@ private fun parseDecision(content: String): AgentDecision {
 
     private fun validateAction(action: JSONObject) {
         when (action.optString("type")) {
-            "tap" -> require(action.has("x") && action.has("y")) { "Для tap нужны координаты x и y" }
+            "tap", "double_tap", "long_press" -> {
+                require(action.has("x") && action.has("y")) { "Для касания нужны координаты x и y" }
+            }
             "type" -> require(action.has("text")) { "Для type нужно поле text" }
             "swipe" -> require(listOf("x1", "y1", "x2", "y2").all(action::has)) {
                 "Для swipe нужны x1, y1, x2 и y2"
             }
-            "back", "home" -> Unit
+            "scroll" -> {
+                val dir = action.optString("direction").lowercase()
+                require(dir in listOf("up", "down", "left", "right")) {
+                    "Для scroll нужен direction: up, down, left или right"
+                }
+            }
+            "press_key" -> require(action.has("key") && action.optString("key").isNotBlank()) {
+                "Для press_key нужно поле key"
+            }
+            "wait", "back", "home", "recents", "notifications", "quick_settings", "enter" -> Unit
             "open_app" -> require(action.has("package_name")) { "Для open_app нужно поле package_name" }
             else -> throw JSONException("Неизвестный тип действия: ${action.optString("type")}")
         }
