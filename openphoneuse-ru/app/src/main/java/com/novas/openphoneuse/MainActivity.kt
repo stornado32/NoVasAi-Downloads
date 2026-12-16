@@ -126,7 +126,7 @@ private fun AgentScreen() {
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("ОткрытыйПульт", style = MaterialTheme.typography.headlineMedium)
+        Text("NoVasPhoneUse", style = MaterialTheme.typography.headlineMedium)
         Text("Локальный мост: $bridgeStatus")
         Text("LLM-провайдер: $providerStatus")
 
