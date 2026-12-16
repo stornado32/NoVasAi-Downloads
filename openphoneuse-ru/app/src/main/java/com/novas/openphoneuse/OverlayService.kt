@@ -7,7 +7,9 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -15,11 +17,15 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.abs
 
 class OverlayService : Service() {
     companion object {
         const val ACTION_UPDATE_STATUS = "com.novas.openphoneuse.ACTION_UPDATE_STATUS"
         const val EXTRA_STATUS = "extra_status"
+        private const val AUTO_COLLAPSE_MS = 3000L
+        private const val SWIPE_RIGHT_THRESHOLD_PX = 45f
+
         @Volatile var isRunning: Boolean = false
 
         fun start(context: Context, statusText: String = "NoVas · Ожидание") {
@@ -40,9 +46,18 @@ class OverlayService : Service() {
         }
     }
 
+    private val handler = Handler(Looper.getMainLooper())
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
     private var statusView: TextView? = null
+    private var openBtn: Button? = null
+    private var closeBtn: Button? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
+    private var isCollapsed: Boolean = false
+
+    private val collapseRunnable = Runnable {
+        setCollapsedState(true)
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -51,14 +66,46 @@ class OverlayService : Service() {
         isRunning = true
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         createOverlayView()
+        scheduleAutoCollapse()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val status = intent?.getStringExtra(EXTRA_STATUS)
         if (!status.isNullOrBlank()) {
             statusView?.text = status
+            setCollapsedState(false)
+            scheduleAutoCollapse()
         }
         return START_NOT_STICKY
+    }
+
+    private fun scheduleAutoCollapse() {
+        handler.removeCallbacks(collapseRunnable)
+        handler.postDelayed(collapseRunnable, AUTO_COLLAPSE_MS)
+    }
+
+    private fun setCollapsedState(collapsed: Boolean) {
+        val params = layoutParams ?: return
+        val view = overlayView ?: return
+        isCollapsed = collapsed
+
+        if (collapsed) {
+            openBtn?.visibility = View.GONE
+            closeBtn?.visibility = View.GONE
+            statusView?.text = "›"
+            statusView?.setPadding(6, 4, 6, 4)
+            params.x = 0
+        } else {
+            openBtn?.visibility = View.VISIBLE
+            closeBtn?.visibility = View.VISIBLE
+            statusView?.setPadding(0, 0, 18, 0)
+            params.x = 24
+        }
+
+        try {
+            windowManager?.updateViewLayout(view, params)
+        } catch (_: Exception) {
+        }
     }
 
     private fun createOverlayView() {
@@ -83,7 +130,7 @@ class OverlayService : Service() {
         }
         statusView = tv
 
-        val openBtn = Button(this).apply {
+        val btnOpen = Button(this).apply {
             text = "Окно"
             textSize = 12f
             setOnClickListener {
@@ -92,16 +139,18 @@ class OverlayService : Service() {
                 startActivity(intent)
             }
         }
+        openBtn = btnOpen
 
-        val closeBtn = Button(this).apply {
+        val btnClose = Button(this).apply {
             text = "×"
             textSize = 14f
             setOnClickListener { stopSelf() }
         }
+        closeBtn = btnClose
 
         container.addView(tv)
-        container.addView(openBtn)
-        container.addView(closeBtn)
+        container.addView(btnOpen)
+        container.addView(btnClose)
 
         val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -118,28 +167,52 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 32
+            x = 24
             y = 180
         }
+        layoutParams = params
 
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
+        var expandedBySwipe = false
 
         container.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
+                    handler.removeCallbacks(collapseRunnable)
                     initialX = params.x
                     initialY = params.y
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
+                    expandedBySwipe = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = initialX + (event.rawX - initialTouchX).toInt()
-                    params.y = initialY + (event.rawY - initialTouchY).toInt()
-                    windowManager?.updateViewLayout(container, params)
+                    val dx = event.rawX - initialTouchX
+                    val dy = event.rawY - initialTouchY
+
+                    if (isCollapsed && dx > SWIPE_RIGHT_THRESHOLD_PX && abs(dy) < 90f) {
+                        setCollapsedState(false)
+                        expandedBySwipe = true
+                        true
+                    } else if (!isCollapsed) {
+                        params.x = (initialX + dx.toInt()).coerceAtLeast(0)
+                        params.y = (initialY + dy.toInt()).coerceAtLeast(0)
+                        windowManager?.updateViewLayout(container, params)
+                        true
+                    } else {
+                        true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val dx = event.rawX - initialTouchX
+                    val dy = event.rawY - initialTouchY
+                    if (isCollapsed && !expandedBySwipe && abs(dx) < 20f && abs(dy) < 20f) {
+                        setCollapsedState(false)
+                    }
+                    scheduleAutoCollapse()
                     true
                 }
                 else -> false
@@ -151,6 +224,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(collapseRunnable)
         isRunning = false
         overlayView?.let { view ->
             try {
@@ -160,6 +234,9 @@ class OverlayService : Service() {
         }
         overlayView = null
         statusView = null
+        openBtn = null
+        closeBtn = null
+        layoutParams = null
         super.onDestroy()
     }
 }
