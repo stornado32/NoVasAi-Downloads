@@ -40,6 +40,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -164,6 +165,8 @@ private fun copyTextBlock(ctx: Context, label: String, text: String) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        NvpuRuntime.notifyLaunch(this)
+        NvpuRuntime.loadExternalSettings(this)
         setContent { MaterialTheme { Surface { AgentScreen() } } }
     }
 }
