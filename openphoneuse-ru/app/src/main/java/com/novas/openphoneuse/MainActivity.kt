@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,9 +35,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -127,6 +131,9 @@ private class StorageManager(context: Context) {
 private fun nowTime(): String =
     SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
 
+private fun canDrawOverlayNow(context: Context): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -137,6 +144,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AgentScreen() {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val storage = remember(context) { StorageManager(context) }
     val scope = rememberCoroutineScope()
 
@@ -168,17 +176,21 @@ private fun AgentScreen() {
             else "Загружена история (${history.size} записей). Готово к работе."
         )
     }
-    var overlayStatus by remember {
-        mutableStateOf(
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)) {
-                "Разрешено"
-            } else {
-                "Не выдано"
-            }
-        )
-    }
+    var overlayGranted by remember { mutableStateOf(canDrawOverlayNow(context)) }
+    var overlayActive by remember { mutableStateOf(OverlayService.isRunning) }
     var running by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                overlayGranted = canDrawOverlayNow(context)
+                overlayActive = OverlayService.isRunning
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     fun persistSettings() {
         storage.saveString(KEY_BRIDGE_URL, bridgeUrl.trim())
@@ -193,6 +205,12 @@ private fun AgentScreen() {
         log = lines.joinToString("\n")
     }
 
+    fun syncOverlay(status: String) {
+        if (OverlayService.isRunning) {
+            OverlayService.updateStatus(context, status)
+        }
+    }
+
     fun recordMemory(stepNum: Int, summary: String) {
         history = storage.appendHistory(
             HistoryEntry(
@@ -204,14 +222,17 @@ private fun AgentScreen() {
         )
     }
 
+    fun formatRecentMemory(): String =
+        history.takeLast(8).joinToString("\n") {
+            "- [${it.time}] шаг ${it.step} (${it.task}):${it.summary}"
+        }
+
     fun startAgent() {
         if (running || task.isBlank()) return
         persistSettings()
         running = true
         log = "Цикл агента запущен."
-        val recentMemory = history.takeLast(6).joinToString("\n") {
-            "- [${it.time}] шаг ${it.step} (${it.task}):${it.summary}"
-        }
+        syncOverlay("NoVas · Старт")
         job = scope.launch {
             val bridge = BridgeClient8765(bridgeUrl)
             val llm = OpenAiCompatibleClient(endpoint, apiKey)
@@ -220,10 +241,12 @@ private fun AgentScreen() {
                 while (isActive && running && step < 50) {
                     step++
                     currentStep = "$step из 50"
+                    syncOverlay("NoVas · Шаг $step/50")
                     try {
                         withContext(Dispatchers.IO) { bridge.health() }
                         bridgeStatus = "Подключён · :8765"
                         val screen = withContext(Dispatchers.IO) { bridge.screen() }
+                        val recentMemory = formatRecentMemory()
                         val result = withContext(Dispatchers.IO) {
                             llm.nextAction(model, task, screen, step, recentMemory)
                         }
@@ -234,6 +257,7 @@ private fun AgentScreen() {
                         if (result.done) {
                             recordMemory(step, "Завершено: $reasoning")
                             appendLog("Агент сообщил о завершении задачи.")
+                            syncOverlay("NoVas · Готово")
                             break
                         }
                         val response = withContext(Dispatchers.IO) {
@@ -249,6 +273,7 @@ private fun AgentScreen() {
                         providerStatus = "Ошибка · OpenAI-совместимый · $model"
                         recordMemory(step, "Ошибка: ${e.message ?: e.javaClass.simpleName}")
                         appendLog("Ошибка на шаге $step:${e.message ?: e.javaClass.simpleName}")
+                        syncOverlay("NoVas · Ошибка")
                         break
                     }
                 }
@@ -258,6 +283,12 @@ private fun AgentScreen() {
                 currentStep = if (step == 0) "Остановлено" else "$step (завершено/остановлено)"
             }
         }
+    }
+
+    val overlayLabel = when {
+        !overlayGranted -> "Не выдано"
+        overlayActive -> "Разрешено · Активен"
+        else -> "Разрешено · Выключен"
     }
 
     Column(
@@ -270,7 +301,7 @@ private fun AgentScreen() {
         Text("NoVasPhoneUse", style = MaterialTheme.typography.headlineMedium)
         Text("Локальный мост: $bridgeStatus")
         Text("LLM-провайдер: $providerStatus")
-        Text("Поверх других окон (Overlay): $overlayStatus")
+        Text("Поверх других окон (Overlay): $overlayLabel")
 
         OutlinedTextField(
             value = bridgeUrl,
@@ -333,20 +364,21 @@ private fun AgentScreen() {
             Button(
                 onClick = { startAgent() },
                 enabled = !running && task.isNotBlank(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
             ) {
-                Text("Запустить", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                Text("Старт", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
             Button(
                 onClick = {
                     running = false
                     job?.cancel()
                     appendLog("Запрошена остановка цикла.")
+                    syncOverlay("NoVas · Стоп")
                 },
                 enabled = running,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
             ) {
-                Text("Остановить", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                Text("Стоп", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
             Button(
                 onClick = {
@@ -360,7 +392,8 @@ private fun AgentScreen() {
                         }
                     }
                 },
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
             ) {
                 Text("Проверить мост", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
@@ -382,20 +415,36 @@ private fun AgentScreen() {
             }
             OutlinedButton(
                 onClick = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
+                    if (!canDrawOverlayNow(context)) {
                         val intent = Intent(
                             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                             Uri.parse("package:${context.packageName}")
                         )
                         context.startActivity(intent)
                     } else {
-                        overlayStatus = "Разрешено"
-                        appendLog("Разрешение на показ поверх других окон уже выдано.")
+                        overlayGranted = true
+                        if (OverlayService.isRunning) {
+                            OverlayService.stop(context)
+                            overlayActive = false
+                            appendLog("Плавающее окно скрыто.")
+                        } else {
+                            OverlayService.start(context, "NoVas · Активен")
+                            overlayActive = true
+                            appendLog("Плавающее окно запущено поверх экранов.")
+                        }
                     }
                 },
+                modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                Text("Разрешить оверлей", maxLines = 1, softWrap = false)
+                Text(
+                    if (!overlayGranted) "Разрешить оверлей"
+                    else if (overlayActive) "Скрыть оверлей"
+                    else "Показать оверлей",
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
