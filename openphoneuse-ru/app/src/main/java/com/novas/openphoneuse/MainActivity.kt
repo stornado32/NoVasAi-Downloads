@@ -744,37 +744,88 @@ private fun parseDecision(content: String): AgentDecision {
 
 private fun extractTextFromLlmStreamOrJson(rawBody: String): String {
     val sb = StringBuilder()
-    var sawSse = false
+    var sawStreamEvents = false
+
+    fun appendIfValid(text: String?) {
+        if (text == null) return
+        if (text.isNotEmpty() && text != "null") {
+            sb.append(text)
+        }
+    }
+
+    fun extractFromItem(item: org.json.JSONObject?) {
+        if (item == null) return
+        appendIfValid(item.optString("text", ""))
+        appendIfValid(item.optString("output_text", ""))
+        val contentArr = item.optJSONArray("content")
+        if (contentArr != null) {
+            for (i in 0 until contentArr.length()) {
+                val cItem = contentArr.optJSONObject(i)
+                appendIfValid(cItem?.optString("text", ""))
+                appendIfValid(cItem?.optString("output_text", ""))
+            }
+        }
+    }
+
     for (line in rawBody.lines()) {
         val trimmed = line.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith(":") || trimmed.startsWith("event:")) continue
         if (!trimmed.startsWith("data:")) continue
         val payload = trimmed.removePrefix("data:").trim()
         if (payload.isEmpty() || payload == "[DONE]") continue
-        sawSse = true
+        sawStreamEvents = true
         try {
             val obj = org.json.JSONObject(payload)
+            val evType = obj.optString("type", "")
+            when {
+                evType.endsWith("output_text.delta") || evType == "response.output_text.delta" -> {
+                    appendIfValid(obj.optString("delta", ""))
+                }
+                evType.endsWith("output_text.done") -> {
+                    if (sb.isEmpty()) appendIfValid(obj.optString("text", ""))
+                }
+                evType == "response.output_item.added" || evType == "response.output_item.done" -> {
+                    val item = obj.optJSONObject("item")
+                    if (item?.optString("type", "") != "reasoning") {
+                        extractFromItem(item)
+                    }
+                }
+                evType == "response.completed" || evType == "response.done" -> {
+                    val resp = obj.optJSONObject("response")
+                    appendIfValid(resp?.optString("output_text", ""))
+                    val outArr = resp?.optJSONArray("output")
+                    if (outArr != null && sb.isEmpty()) {
+                        for (i in 0 until outArr.length()) {
+                            val it = outArr.optJSONObject(i)
+                            if (it?.optString("type", "") != "reasoning") {
+                                extractFromItem(it)
+                            }
+                        }
+                    }
+                }
+            }
+
             val choices = obj.optJSONArray("choices")
             if (choices != null && choices.length() > 0) {
                 val c0 = choices.optJSONObject(0)
                 val delta = c0?.optJSONObject("delta")
                 val deltaContent = delta?.optString("content", "") ?: ""
-                val deltaReasoning = delta?.optString("reasoning_content", "") ?: ""
                 val msgContent = c0?.optJSONObject("message")?.optString("content", "") ?: ""
                 when {
                     deltaContent.isNotEmpty() && deltaContent != "null" -> sb.append(deltaContent)
                     msgContent.isNotEmpty() && msgContent != "null" -> sb.append(msgContent)
-                    deltaReasoning.isNotEmpty() && deltaReasoning != "null" -> sb.append(deltaReasoning)
                 }
-            } else {
-                val outText = obj.optString("output_text", "")
-                if (outText.isNotEmpty() && outText != "null") sb.append(outText)
             }
         } catch (_: Exception) {
         }
     }
-    if (sawSse) return sb.toString()
+
+    if (sawStreamEvents) return sb.toString()
+
     return try {
         val obj = org.json.JSONObject(rawBody)
+        val outText = obj.optString("output_text", "")
+        if (outText.isNotEmpty() && outText != "null") return outText
         val choices = obj.optJSONArray("choices")
         if (choices != null && choices.length() > 0) {
             choices.optJSONObject(0)?.optJSONObject("message")?.optString("content", rawBody) ?: rawBody
