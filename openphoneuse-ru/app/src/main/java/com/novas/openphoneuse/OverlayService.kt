@@ -23,17 +23,20 @@ class OverlayService : Service() {
     companion object {
         const val ACTION_UPDATE_STATUS = "com.novas.openphoneuse.ACTION_UPDATE_STATUS"
         const val EXTRA_STATUS = "extra_status"
-        private const val AUTO_HIDE_MS = 3000L
+        private const val AUTO_HIDE_MS = 5000L
         private const val SWIPE_RIGHT_PX = 40f
 
         @Volatile var isRunning: Boolean = false
+        @Volatile var currentStatus: String = "NoVas · Ожидание"
 
         fun start(context: Context, statusText: String = "NoVas · Ожидание") {
+            currentStatus = statusText
             val intent = Intent(context, OverlayService::class.java).putExtra(EXTRA_STATUS, statusText)
             context.startService(intent)
         }
 
         fun updateStatus(context: Context, statusText: String) {
+            currentStatus = statusText
             if (!isRunning) return
             val intent = Intent(context, OverlayService::class.java)
                 .setAction(ACTION_UPDATE_STATUS)
@@ -53,10 +56,10 @@ class OverlayService : Service() {
     private var openBtn: Button? = null
     private var closeBtn: Button? = null
     private var layoutParams: WindowManager.LayoutParams? = null
-    private var isCollapsed: Boolean = false
+    private var isExpanded: Boolean = false
 
     private val hideTimerRunnable = Runnable {
-        applyCollapsed(true)
+        setExpanded(false)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -66,15 +69,17 @@ class OverlayService : Service() {
         isRunning = true
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         createOverlayView()
-        resetHideTimer()
+        setExpanded(false)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val status = intent?.getStringExtra(EXTRA_STATUS)
         if (!status.isNullOrBlank()) {
-            statusView?.text = status
-            applyCollapsed(false)
-            resetHideTimer()
+            currentStatus = status
+            if (isExpanded) {
+                statusView?.text = currentStatus
+                resetHideTimer()
+            }
         }
         return START_NOT_STICKY
     }
@@ -84,24 +89,28 @@ class OverlayService : Service() {
         mainHandler.postDelayed(hideTimerRunnable, AUTO_HIDE_MS)
     }
 
-    private fun applyCollapsed(collapsed: Boolean) {
+    private fun setExpanded(expanded: Boolean) {
         val params = layoutParams ?: return
         val view = overlayView ?: return
-        isCollapsed = collapsed
+        isExpanded = expanded
 
-        if (collapsed) {
-            openBtn?.visibility = View.GONE
-            closeBtn?.visibility = View.GONE
-            statusView?.text = "›"
-            statusView?.setPadding(4, 2, 4, 2)
-            params.x = 0
-            params.alpha = 0.65f
-        } else {
+        if (expanded) {
+            mainHandler.removeCallbacks(hideTimerRunnable)
             openBtn?.visibility = View.VISIBLE
             closeBtn?.visibility = View.VISIBLE
+            statusView?.text = currentStatus
             statusView?.setPadding(0, 0, 18, 0)
             params.x = 16
             params.alpha = 0.96f
+            resetHideTimer()
+        } else {
+            mainHandler.removeCallbacks(hideTimerRunnable)
+            openBtn?.visibility = View.GONE
+            closeBtn?.visibility = View.GONE
+            statusView?.text = "›"
+            statusView?.setPadding(6, 4, 6, 4)
+            params.x = 0
+            params.alpha = 0.65f
         }
 
         try {
@@ -125,7 +134,7 @@ class OverlayService : Service() {
         }
 
         val tv = TextView(this).apply {
-            text = "NoVas · Готов"
+            text = currentStatus
             setTextColor(Color.WHITE)
             textSize = 13f
             setPadding(0, 0, 18, 0)
@@ -169,7 +178,7 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 16
+            x = 0
             y = 180
         }
         layoutParams = params
@@ -177,41 +186,40 @@ class OverlayService : Service() {
         var initialY = 0
         var downX = 0f
         var downY = 0f
-        var expandedDuringGesture = false
+        var expandedBySwipe = false
 
         container.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    mainHandler.removeCallbacks(hideTimerRunnable)
                     initialY = params.y
                     downX = event.rawX
                     downY = event.rawY
-                    expandedDuringGesture = false
+                    expandedBySwipe = false
+                    if (isExpanded) {
+                        resetHideTimer()
+                    }
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downX
                     val dy = event.rawY - downY
-                    if (isCollapsed && dx > SWIPE_RIGHT_PX && abs(dy) < 100f) {
-                        applyCollapsed(false)
-                        expandedDuringGesture = true
-                        resetHideTimer()
-                    } else if (!isCollapsed && abs(dy) > 12f) {
+                    if (!isExpanded && dx > SWIPE_RIGHT_PX && abs(dy) < 110f) {
+                        setExpanded(true)
+                        expandedBySwipe = true
+                    } else if (isExpanded && abs(dy) > 12f) {
                         params.y = (initialY + dy.toInt()).coerceAtLeast(24)
                         try {
                             windowManager?.updateViewLayout(container, params)
                         } catch (_: Exception) {
                         }
+                        resetHideTimer()
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    val dx = event.rawX - downX
-                    val dy = event.rawY - downY
-                    if (isCollapsed && !expandedDuringGesture && abs(dx) < 25f && abs(dy) < 25f) {
-                        applyCollapsed(false)
+                    if (isExpanded) {
+                        resetHideTimer()
                     }
-                    resetHideTimer()
                     true
                 }
                 else -> false
