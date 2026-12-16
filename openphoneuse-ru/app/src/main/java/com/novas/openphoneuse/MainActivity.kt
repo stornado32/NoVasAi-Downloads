@@ -19,6 +19,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
@@ -173,6 +182,8 @@ private fun AgentScreen() {
     var history by remember { mutableStateOf(storage.loadHistory()) }
 
     var bridgeStatus by remember { mutableStateOf("Проверка не выполнялась") }
+    var bridgeCheckState by remember { mutableStateOf("idle") } // idle | checking | ok | error
+    var bridgeCheckDetail by remember { mutableStateOf("Нажмите «Проверить мост» для диагностики") }
     var providerStatus by remember { mutableStateOf("OpenAI-совместимый · $model") }
     var currentStep by remember { mutableStateOf("Ожидание запуска") }
     var reasoning by remember { mutableStateOf("—") }
@@ -314,7 +325,44 @@ private fun AgentScreen() {
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("NoVasPhoneUse", style = MaterialTheme.typography.headlineMedium)
-        Text("Локальный мост: $bridgeStatus")
+        val (badgeBg, badgeBorder, dotColor, badgeTitle) = when (bridgeCheckState) {
+        "ok" -> Quadruple(Color(0xFF143322), Color(0xFF2E7D4F), Color(0xFF4ADE80), "МОСТ ОНЛАЙН")
+        "error" -> Quadruple(Color(0xFF3A1619), Color(0xFFC62828), Color(0xFFF87171), "МОСТ НЕДОСТУПЕН")
+        "checking" -> Quadruple(Color(0xFF332912), Color(0xFFD97706), Color(0xFFFBBF24), "ПРОВЕРКА...")
+        else -> Quadruple(Color(0xFF1E222B), Color(0xFF475569), Color(0xFF94A3B8), "СТАТУС МОСТА")
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(badgeBg)
+            .border(1.dp, badgeBorder, RoundedCornerShape(12.dp))
+            .padding(10.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "$badgeTitle · $bridgeStatus",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = bridgeCheckDetail,
+                    color = Color(0xFFE2E8F0),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+    }
         Text("LLM-провайдер: $providerStatus")
         Text("Поверх других окон (Overlay): $overlayLabel")
 
@@ -399,11 +447,28 @@ private fun AgentScreen() {
                 onClick = {
                     persistSettings()
                     scope.launch {
-                        bridgeStatus = try {
-                            withContext(Dispatchers.IO) { BridgeClient8765(bridgeUrl).health() }
-                            "Подключён · :8765"
+                        bridgeCheckState = "checking"
+                        bridgeStatus = "Проверка ${formatBridgePortLabel(bridgeUrl)}..."
+                        bridgeCheckDetail = "Опрашиваем ${bridgeUrl.trim().trimEnd('/')}/health"
+                        val portLabel = formatBridgePortLabel(bridgeUrl)
+                        val timeNow = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+                        try {
+                            val healthResp = withContext(Dispatchers.IO) {
+                                BridgeClient8765(bridgeUrl).health()
+                            }.trim()
+                            bridgeCheckState = "ok"
+                            bridgeStatus = "Подключён · $portLabel"
+                            val shortResp = healthResp.replace("\n", " ").take(90)
+                            bridgeCheckDetail = "[$timeNow] OK · ${if (shortResp.isNotBlank()) shortResp else "health отвечает"}"
+                            appendLog("Мост ($portLabel) доступен [$timeNow]: $shortResp")
+                            Toast.makeText(context, "Мост подключён ($portLabel)", Toast.LENGTH_SHORT).show()
                         } catch (e: Exception) {
-                            "Не подключён: ${e.message ?: "ошибка запроса"}"
+                            val errMsg = e.message ?: e.javaClass.simpleName
+                            bridgeCheckState = "error"
+                            bridgeStatus = "Не подключён · $portLabel"
+                            bridgeCheckDetail = "[$timeNow] Ошибка: ${errMsg.take(110)}"
+                            appendLog("Ошибка моста ($portLabel) [$timeNow]: $errMsg")
+                            Toast.makeText(context, "Мост недоступен ($portLabel)", Toast.LENGTH_SHORT).show()
                         }
                     }
                 },
