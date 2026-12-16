@@ -32,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -327,13 +328,7 @@ private fun AgentScreen() {
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("NoVasPhoneUse", style = MaterialTheme.typography.headlineMedium)
-        val visual = when (bridgeCheckState) {
-        "ok" -> BridgeVisual(Color(0xFF143322), Color(0xFF2E7D4F), Color(0xFF4ADE80), "МОСТ ОНЛАЙН")
-        "error" -> BridgeVisual(Color(0xFF3A1619), Color(0xFFC62828), Color(0xFFF87171), "МОСТ НЕДОСТУПЕН")
-        "checking" -> BridgeVisual(Color(0xFF332912), Color(0xFFD97706), Color(0xFFFBBF24), "ПРОВЕРКА...")
-        else -> BridgeVisual(Color(0xFF1E222B), Color(0xFF475569), Color(0xFF94A3B8), "СТАТУС МОСТА")
-    }
-    Box(
+            Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
@@ -564,13 +559,6 @@ private data class AgentDecision(
 )
 
 /** Клиент chat/completions для API, совместимых с форматом OpenAI. */
-private data class BridgeVisual(
-    val bg: Color,
-    val border: Color,
-    val dot: Color,
-    val title: String
-)
-
 private fun bridgePortLabel(rawUrl: String): String {
     val trimmed = rawUrl.trim().trimEnd('/')
     val match = Regex(""":(\d+)(?:/|$)""").find(trimmed)
