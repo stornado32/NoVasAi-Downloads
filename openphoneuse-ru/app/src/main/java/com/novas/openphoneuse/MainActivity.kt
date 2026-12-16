@@ -1,6 +1,8 @@
 package com.novas.openphoneuse
 
 import android.content.Context
+import android.content.ClipboardManager
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -704,6 +706,12 @@ private class OpenAiCompatibleClient(endpoint: String, private val apiKey: Strin
         }
     }
 
+private fun copyToClipboard(context: Context, label: String, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    Toast.makeText(context, "Скопировано: $label", Toast.LENGTH_SHORT).show()
+}
+
 private fun parseDecision(content: String): AgentDecision {
         val cleaned = content.trim()
             .removePrefix("```json").removePrefix("```")
@@ -746,23 +754,43 @@ private fun extractTextFromLlmStreamOrJson(rawBody: String): String {
     val sb = StringBuilder()
     var sawStreamEvents = false
 
-    fun appendIfValid(text: String?) {
-        if (text == null) return
-        if (text.isNotEmpty() && text != "null") {
-            sb.append(text)
-        }
+    fun appendVal(v: Any?) {
+        if (v == null) return
+        val s = v.toString()
+        if (s.isNotEmpty() && s != "null") sb.append(s)
     }
 
-    fun extractFromItem(item: org.json.JSONObject?) {
-        if (item == null) return
-        appendIfValid(item.optString("text", ""))
-        appendIfValid(item.optString("output_text", ""))
-        val contentArr = item.optJSONArray("content")
-        if (contentArr != null) {
-            for (i in 0 until contentArr.length()) {
-                val cItem = contentArr.optJSONObject(i)
-                appendIfValid(cItem?.optString("text", ""))
-                appendIfValid(cItem?.optString("output_text", ""))
+    fun collectFromJson(node: Any?) {
+        when (node) {
+            is org.json.JSONObject -> {
+                val nType = node.optString("type", "")
+                if (nType == "reasoning" || nType.startsWith("response.reasoning")) return
+                if (node.has("delta") && node.opt("delta") is String) {
+                    appendVal(node.optString("delta", ""))
+                }
+                if (node.has("text") && node.opt("text") is String && nType != "keepalive") {
+                    appendVal(node.optString("text", ""))
+                }
+                if (node.has("output_text") && node.opt("output_text") is String) {
+                    appendVal(node.optString("output_text", ""))
+                }
+                if (node.has("content") && node.opt("content") is String) {
+                    appendVal(node.optString("content", ""))
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (k in setOf("delta", "text", "output_text", "content", "reasoning_content")) continue
+                    val child = node.opt(k)
+                    if (child is org.json.JSONObject || child is org.json.JSONArray) {
+                        collectFromJson(child)
+                    }
+                }
+            }
+            is org.json.JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectFromJson(node.opt(i))
+                }
             }
         }
     }
@@ -777,44 +805,20 @@ private fun extractTextFromLlmStreamOrJson(rawBody: String): String {
         try {
             val obj = org.json.JSONObject(payload)
             val evType = obj.optString("type", "")
-            when {
-                evType.endsWith("output_text.delta") || evType == "response.output_text.delta" -> {
-                    appendIfValid(obj.optString("delta", ""))
-                }
-                evType.endsWith("output_text.done") -> {
-                    if (sb.isEmpty()) appendIfValid(obj.optString("text", ""))
-                }
-                evType == "response.output_item.added" || evType == "response.output_item.done" -> {
-                    val item = obj.optJSONObject("item")
-                    if (item?.optString("type", "") != "reasoning") {
-                        extractFromItem(item)
-                    }
-                }
-                evType == "response.completed" || evType == "response.done" -> {
-                    val resp = obj.optJSONObject("response")
-                    appendIfValid(resp?.optString("output_text", ""))
-                    val outArr = resp?.optJSONArray("output")
-                    if (outArr != null && sb.isEmpty()) {
-                        for (i in 0 until outArr.length()) {
-                            val it = outArr.optJSONObject(i)
-                            if (it?.optString("type", "") != "reasoning") {
-                                extractFromItem(it)
-                            }
-                        }
-                    }
-                }
+            if (evType == "keepalive" || evType == "ping" || evType == "response.created" || evType == "response.in_progress") {
+                continue
             }
-
             val choices = obj.optJSONArray("choices")
             if (choices != null && choices.length() > 0) {
                 val c0 = choices.optJSONObject(0)
-                val delta = c0?.optJSONObject("delta")
-                val deltaContent = delta?.optString("content", "") ?: ""
+                val deltaContent = c0?.optJSONObject("delta")?.optString("content", "") ?: ""
                 val msgContent = c0?.optJSONObject("message")?.optString("content", "") ?: ""
                 when {
                     deltaContent.isNotEmpty() && deltaContent != "null" -> sb.append(deltaContent)
                     msgContent.isNotEmpty() && msgContent != "null" -> sb.append(msgContent)
                 }
+            } else {
+                collectFromJson(obj)
             }
         } catch (_: Exception) {
         }

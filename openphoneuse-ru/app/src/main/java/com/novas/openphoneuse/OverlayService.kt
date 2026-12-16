@@ -23,8 +23,8 @@ class OverlayService : Service() {
     companion object {
         const val ACTION_UPDATE_STATUS = "com.novas.openphoneuse.ACTION_UPDATE_STATUS"
         const val EXTRA_STATUS = "extra_status"
-        private const val AUTO_COLLAPSE_MS = 3000L
-        private const val SWIPE_RIGHT_THRESHOLD_PX = 45f
+        private const val AUTO_HIDE_MS = 3000L
+        private const val SWIPE_RIGHT_PX = 40f
 
         @Volatile var isRunning: Boolean = false
 
@@ -46,7 +46,7 @@ class OverlayService : Service() {
         }
     }
 
-    private val handler = Handler(Looper.getMainLooper())
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
     private var statusView: TextView? = null
@@ -55,8 +55,8 @@ class OverlayService : Service() {
     private var layoutParams: WindowManager.LayoutParams? = null
     private var isCollapsed: Boolean = false
 
-    private val collapseRunnable = Runnable {
-        setCollapsedState(true)
+    private val hideTimerRunnable = Runnable {
+        applyCollapsed(true)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -66,25 +66,25 @@ class OverlayService : Service() {
         isRunning = true
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         createOverlayView()
-        scheduleAutoCollapse()
+        resetHideTimer()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val status = intent?.getStringExtra(EXTRA_STATUS)
         if (!status.isNullOrBlank()) {
             statusView?.text = status
-            setCollapsedState(false)
-            scheduleAutoCollapse()
+            applyCollapsed(false)
+            resetHideTimer()
         }
         return START_NOT_STICKY
     }
 
-    private fun scheduleAutoCollapse() {
-        handler.removeCallbacks(collapseRunnable)
-        handler.postDelayed(collapseRunnable, AUTO_COLLAPSE_MS)
+    private fun resetHideTimer() {
+        mainHandler.removeCallbacks(hideTimerRunnable)
+        mainHandler.postDelayed(hideTimerRunnable, AUTO_HIDE_MS)
     }
 
-    private fun setCollapsedState(collapsed: Boolean) {
+    private fun applyCollapsed(collapsed: Boolean) {
         val params = layoutParams ?: return
         val view = overlayView ?: return
         isCollapsed = collapsed
@@ -93,13 +93,15 @@ class OverlayService : Service() {
             openBtn?.visibility = View.GONE
             closeBtn?.visibility = View.GONE
             statusView?.text = "›"
-            statusView?.setPadding(6, 4, 6, 4)
+            statusView?.setPadding(4, 2, 4, 2)
             params.x = 0
+            params.alpha = 0.65f
         } else {
             openBtn?.visibility = View.VISIBLE
             closeBtn?.visibility = View.VISIBLE
             statusView?.setPadding(0, 0, 18, 0)
-            params.x = 24
+            params.x = 16
+            params.alpha = 0.96f
         }
 
         try {
@@ -111,14 +113,14 @@ class OverlayService : Service() {
     private fun createOverlayView() {
         val bg = GradientDrawable().apply {
             setColor(Color.parseColor("#E61E1B2E"))
-            cornerRadius = 28f
+            cornerRadius = 24f
             setStroke(2, Color.parseColor("#FF7C4DFF"))
         }
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = bg
-            setPadding(24, 14, 24, 14)
+            setPadding(20, 12, 20, 12)
             gravity = Gravity.CENTER_VERTICAL
         }
 
@@ -167,52 +169,49 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 24
+            x = 16
             y = 180
         }
         layoutParams = params
 
-        var initialX = 0
         var initialY = 0
-        var initialTouchX = 0f
-        var initialTouchY = 0f
-        var expandedBySwipe = false
+        var downX = 0f
+        var downY = 0f
+        var expandedDuringGesture = false
 
         container.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    handler.removeCallbacks(collapseRunnable)
-                    initialX = params.x
+                    mainHandler.removeCallbacks(hideTimerRunnable)
                     initialY = params.y
-                    initialTouchX = event.rawX
-                    initialTouchY = event.rawY
-                    expandedBySwipe = false
+                    downX = event.rawX
+                    downY = event.rawY
+                    expandedDuringGesture = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - initialTouchX
-                    val dy = event.rawY - initialTouchY
-
-                    if (isCollapsed && dx > SWIPE_RIGHT_THRESHOLD_PX && abs(dy) < 90f) {
-                        setCollapsedState(false)
-                        expandedBySwipe = true
-                        true
-                    } else if (!isCollapsed) {
-                        params.x = (initialX + dx.toInt()).coerceAtLeast(0)
-                        params.y = (initialY + dy.toInt()).coerceAtLeast(0)
-                        windowManager?.updateViewLayout(container, params)
-                        true
-                    } else {
-                        true
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (isCollapsed && dx > SWIPE_RIGHT_PX && abs(dy) < 100f) {
+                        applyCollapsed(false)
+                        expandedDuringGesture = true
+                        resetHideTimer()
+                    } else if (!isCollapsed && abs(dy) > 12f) {
+                        params.y = (initialY + dy.toInt()).coerceAtLeast(24)
+                        try {
+                            windowManager?.updateViewLayout(container, params)
+                        } catch (_: Exception) {
+                        }
                     }
+                    true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    val dx = event.rawX - initialTouchX
-                    val dy = event.rawY - initialTouchY
-                    if (isCollapsed && !expandedBySwipe && abs(dx) < 20f && abs(dy) < 20f) {
-                        setCollapsedState(false)
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (isCollapsed && !expandedDuringGesture && abs(dx) < 25f && abs(dy) < 25f) {
+                        applyCollapsed(false)
                     }
-                    scheduleAutoCollapse()
+                    resetHideTimer()
                     true
                 }
                 else -> false
@@ -224,7 +223,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(collapseRunnable)
+        mainHandler.removeCallbacks(hideTimerRunnable)
         isRunning = false
         overlayView?.let { view ->
             try {
