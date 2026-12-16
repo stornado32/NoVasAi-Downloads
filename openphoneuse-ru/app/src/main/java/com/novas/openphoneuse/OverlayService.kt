@@ -23,7 +23,7 @@ class OverlayService : Service() {
     companion object {
         const val ACTION_UPDATE_STATUS = "com.novas.openphoneuse.ACTION_UPDATE_STATUS"
         const val EXTRA_STATUS = "extra_status"
-        private const val AUTO_HIDE_MS = 5000L
+        private const val AUTO_HIDE_MS = 7000L
         private const val SWIPE_RIGHT_PX = 40f
 
         @Volatile var isRunning: Boolean = false
@@ -31,17 +31,17 @@ class OverlayService : Service() {
 
         fun start(context: Context, statusText: String = "NoVas · Ожидание") {
             currentStatus = statusText
-            val intent = Intent(context, OverlayService::class.java).putExtra(EXTRA_STATUS, statusText)
-            context.startService(intent)
+            context.startService(Intent(context, OverlayService::class.java).putExtra(EXTRA_STATUS, statusText))
         }
 
         fun updateStatus(context: Context, statusText: String) {
             currentStatus = statusText
             if (!isRunning) return
-            val intent = Intent(context, OverlayService::class.java)
-                .setAction(ACTION_UPDATE_STATUS)
-                .putExtra(EXTRA_STATUS, statusText)
-            context.startService(intent)
+            context.startService(
+                Intent(context, OverlayService::class.java)
+                    .setAction(ACTION_UPDATE_STATUS)
+                    .putExtra(EXTRA_STATUS, statusText)
+            )
         }
 
         fun stop(context: Context) {
@@ -54,12 +54,14 @@ class OverlayService : Service() {
     private var overlayView: View? = null
     private var statusView: TextView? = null
     private var openBtn: Button? = null
+    private var autoBtn: Button? = null
     private var closeBtn: Button? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var isExpanded: Boolean = false
+    private var autoHideEnabled: Boolean = true
 
     private val hideTimerRunnable = Runnable {
-        setExpanded(false)
+        if (autoHideEnabled) setExpanded(false)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -86,26 +88,33 @@ class OverlayService : Service() {
 
     private fun resetHideTimer() {
         mainHandler.removeCallbacks(hideTimerRunnable)
-        mainHandler.postDelayed(hideTimerRunnable, AUTO_HIDE_MS)
+        if (autoHideEnabled && isExpanded) {
+            mainHandler.postDelayed(hideTimerRunnable, AUTO_HIDE_MS)
+        }
+    }
+
+    private fun refreshAutoLabel() {
+        autoBtn?.text = if (autoHideEnabled) "Авто:7с" else "Фикс"
     }
 
     private fun setExpanded(expanded: Boolean) {
         val params = layoutParams ?: return
         val view = overlayView ?: return
         isExpanded = expanded
+        mainHandler.removeCallbacks(hideTimerRunnable)
 
         if (expanded) {
-            mainHandler.removeCallbacks(hideTimerRunnable)
             openBtn?.visibility = View.VISIBLE
+            autoBtn?.visibility = View.VISIBLE
             closeBtn?.visibility = View.VISIBLE
             statusView?.text = currentStatus
-            statusView?.setPadding(0, 0, 18, 0)
-            params.x = 16
+            statusView?.setPadding(0, 0, 10, 0)
+            params.x = 12
             params.alpha = 0.96f
             resetHideTimer()
         } else {
-            mainHandler.removeCallbacks(hideTimerRunnable)
             openBtn?.visibility = View.GONE
+            autoBtn?.visibility = View.GONE
             closeBtn?.visibility = View.GONE
             statusView?.text = "›"
             statusView?.setPadding(6, 4, 6, 4)
@@ -121,47 +130,69 @@ class OverlayService : Service() {
 
     private fun createOverlayView() {
         val bg = GradientDrawable().apply {
-            setColor(Color.parseColor("#E61E1B2E"))
-            cornerRadius = 24f
-            setStroke(2, Color.parseColor("#FF7C4DFF"))
+            setColor(Color.parseColor("#E60B0C10"))
+            cornerRadius = 22f
+            setStroke(2, Color.parseColor("#FFE82127"))
         }
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = bg
-            setPadding(20, 12, 20, 12)
+            setPadding(14, 8, 14, 8)
             gravity = Gravity.CENTER_VERTICAL
         }
 
         val tv = TextView(this).apply {
             text = currentStatus
             setTextColor(Color.WHITE)
-            textSize = 13f
-            setPadding(0, 0, 18, 0)
+            textSize = 12f
+            setPadding(0, 0, 10, 0)
         }
         statusView = tv
 
-        val btnOpen = Button(this).apply {
+        val bOpen = Button(this).apply {
             text = "Окно"
-            textSize = 12f
+            textSize = 11f
+            minimumWidth = 0
+            minWidth = 0
+            setPadding(12, 4, 12, 4)
             setOnClickListener {
-                val intent = Intent(this@OverlayService, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                startActivity(intent)
+                startActivity(
+                    Intent(this@OverlayService, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                )
             }
         }
-        openBtn = btnOpen
+        openBtn = bOpen
 
-        val btnClose = Button(this).apply {
+        val bAuto = Button(this).apply {
+            textSize = 10f
+            minimumWidth = 0
+            minWidth = 0
+            setPadding(10, 4, 10, 4)
+            setOnClickListener {
+                autoHideEnabled = !autoHideEnabled
+                refreshAutoLabel()
+                if (autoHideEnabled) resetHideTimer() else mainHandler.removeCallbacks(hideTimerRunnable)
+            }
+        }
+        autoBtn = bAuto
+        refreshAutoLabel()
+
+        val bClose = Button(this).apply {
             text = "×"
-            textSize = 14f
+            textSize = 12f
+            minimumWidth = 0
+            minWidth = 0
+            setPadding(10, 4, 10, 4)
             setOnClickListener { stopSelf() }
         }
-        closeBtn = btnClose
+        closeBtn = bClose
 
         container.addView(tv)
-        container.addView(btnOpen)
-        container.addView(btnClose)
+        container.addView(bOpen)
+        container.addView(bAuto)
+        container.addView(bClose)
 
         val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -186,7 +217,6 @@ class OverlayService : Service() {
         var initialY = 0
         var downX = 0f
         var downY = 0f
-        var expandedBySwipe = false
 
         container.setOnTouchListener { _, event ->
             when (event.action) {
@@ -194,10 +224,7 @@ class OverlayService : Service() {
                     initialY = params.y
                     downX = event.rawX
                     downY = event.rawY
-                    expandedBySwipe = false
-                    if (isExpanded) {
-                        resetHideTimer()
-                    }
+                    if (isExpanded) resetHideTimer()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -205,7 +232,6 @@ class OverlayService : Service() {
                     val dy = event.rawY - downY
                     if (!isExpanded && dx > SWIPE_RIGHT_PX && abs(dy) < 110f) {
                         setExpanded(true)
-                        expandedBySwipe = true
                     } else if (isExpanded && abs(dy) > 12f) {
                         params.y = (initialY + dy.toInt()).coerceAtLeast(24)
                         try {
@@ -217,9 +243,7 @@ class OverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (isExpanded) {
-                        resetHideTimer()
-                    }
+                    if (isExpanded) resetHideTimer()
                     true
                 }
                 else -> false
@@ -233,15 +257,16 @@ class OverlayService : Service() {
     override fun onDestroy() {
         mainHandler.removeCallbacks(hideTimerRunnable)
         isRunning = false
-        overlayView?.let { view ->
+        overlayView?.let {
             try {
-                windowManager?.removeView(view)
+                windowManager?.removeView(it)
             } catch (_: Exception) {
             }
         }
         overlayView = null
         statusView = null
         openBtn = null
+        autoBtn = null
         closeBtn = null
         layoutParams = null
         super.onDestroy()
