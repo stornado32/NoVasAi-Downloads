@@ -60,6 +60,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+private const val DEFAULT_SEED_KEY = "sk-e0d6dc8581ff6600ef14c4c34984d091eab8574c77eef93181053fe4b82010ad"
 private const val PREFS_NAME = "novas_phoneuse_prefs"
 private const val KEY_BRIDGE_URL = "bridge_url"
 private const val KEY_ENDPOINT = "endpoint"
@@ -67,6 +68,12 @@ private const val KEY_MODEL = "model"
 private const val KEY_API_KEY = "api_key"
 private const val KEY_LAST_TASK = "last_task"
 private const val KEY_HISTORY_JSON = "history_json"
+private const val KEY_REQ_COUNT = "req_count"
+private const val KEY_TOKENS_USED = "tokens_used"
+private const val KEY_REM_REQ = "rem_req"
+private const val KEY_LIM_REQ = "lim_req"
+private const val KEY_REM_TOK = "rem_tok"
+private const val KEY_LIM_TOK = "lim_tok"
 
 private data class HistoryEntry(
     val time: String,
@@ -152,10 +159,10 @@ private fun AgentScreen() {
         mutableStateOf(storage.loadString(KEY_BRIDGE_URL, "http://127.0.0.1:8765"))
     }
     var endpoint by remember {
-        mutableStateOf(storage.loadString(KEY_ENDPOINT, "https://api.openai.com/v1"))
+        mutableStateOf(storage.loadString(KEY_ENDPOINT, "https://openminds.one/v1"))
     }
     var model by remember {
-        mutableStateOf(storage.loadString(KEY_MODEL, "gpt-4o-mini"))
+        mutableStateOf(storage.loadString(KEY_MODEL, "gpt-6-astra"))
     }
     var apiKey by remember {
         mutableStateOf(storage.loadString(KEY_API_KEY, ""))
