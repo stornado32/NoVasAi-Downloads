@@ -647,7 +647,8 @@ private class OpenAiCompatibleClient(endpoint: String, private val apiKey: Strin
         val payload = if (useResponses) {
             JSONObject()
                 .put("model", model)
-                .put("instructions", systemPrompt)
+                
+                put("stream", true).put("instructions", systemPrompt)
                 .put("input", userPrompt)
         } else {
             val messages = JSONArray()
@@ -655,7 +656,8 @@ private class OpenAiCompatibleClient(endpoint: String, private val apiKey: Strin
                 .put(JSONObject().put("role", "user").put("content", userPrompt))
             JSONObject()
                 .put("model", model)
-                .put("messages", messages)
+                
+                put("stream", true).put("messages", messages)
                 .put("temperature", 0.2)
         }
 
@@ -722,4 +724,47 @@ private fun parseDecision(content: String): AgentDecision {
             else -> throw JSONException("Неизвестный тип действия: ${action.optString("type")}")
         }
     }
+
+private fun extractTextFromLlmStreamOrJson(rawBody: String): String {
+    val sb = StringBuilder()
+    var sawSse = false
+    for (line in rawBody.lines()) {
+        val trimmed = line.trim()
+        if (!trimmed.startsWith("data:")) continue
+        val payload = trimmed.removePrefix("data:").trim()
+        if (payload.isEmpty() || payload == "[DONE]") continue
+        sawSse = true
+        try {
+            val obj = org.json.JSONObject(payload)
+            val choices = obj.optJSONArray("choices")
+            if (choices != null && choices.length() > 0) {
+                val c0 = choices.optJSONObject(0)
+                val delta = c0?.optJSONObject("delta")
+                val deltaContent = delta?.optString("content", "") ?: ""
+                if (deltaContent.isNotEmpty() && deltaContent != "null") {
+                    sb.append(deltaContent)
+                } else {
+                    val msgContent = c0?.optJSONObject("message")?.optString("content", "") ?: ""
+                    if (msgContent.isNotEmpty() && msgContent != "null") {
+                        sb.append(msgContent)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+    if (sawSse) return sb.toString()
+    return try {
+        val obj = org.json.JSONObject(rawBody)
+        val choices = obj.optJSONArray("choices")
+        if (choices != null && choices.length() > 0) {
+            choices.optJSONObject(0)?.optJSONObject("message")?.optString("content", rawBody) ?: rawBody
+        } else {
+            rawBody
+        }
+    } catch (_: Exception) {
+        rawBody
+    }
+}
+
 }
