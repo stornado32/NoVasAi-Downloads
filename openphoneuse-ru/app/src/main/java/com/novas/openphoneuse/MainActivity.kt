@@ -328,7 +328,35 @@ private fun AgentScreen() {
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("NoVasPhoneUse", style = MaterialTheme.typography.headlineMedium)
-            Box(
+
+    val visual = when (bridgeCheckState) {
+        "checking" -> object {
+            val bg = Color(0xFF1E293B)
+            val border = Color(0xFF38BDF8)
+            val dot = Color(0xFF38BDF8)
+            val title = "Проверка"
+        }
+        "ok" -> object {
+            val bg = Color(0xFF064E3B)
+            val border = Color(0xFF34D399)
+            val dot = Color(0xFF34D399)
+            val title = "Активен"
+        }
+        "error" -> object {
+            val bg = Color(0xFF7F1D1D)
+            val border = Color(0xFFF87171)
+            val dot = Color(0xFFF87171)
+            val title = "Ошибка"
+        }
+        else -> object {
+            val bg = Color(0xFF1E293B)
+            val border = Color(0xFF64748B)
+            val dot = Color(0xFF94A3B8)
+            val title = "Ожидание"
+        }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
@@ -467,8 +495,8 @@ private fun AgentScreen() {
                             appendLog("Ошибка моста ($portLabel) [$timeNow]: $errMsg")
                             Toast.makeText(context, "Мост недоступен ($portLabel)", Toast.LENGTH_SHORT).show()
                         }
+                    }
                 },
-                }
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
             ) {
