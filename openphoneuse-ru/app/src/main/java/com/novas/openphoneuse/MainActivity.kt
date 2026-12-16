@@ -1,10 +1,16 @@
 package com.novas.openphoneuse
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -26,7 +33,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +51,81 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+
+private const val PREFS_NAME = "novas_phoneuse_prefs"
+private const val KEY_BRIDGE_URL = "bridge_url"
+private const val KEY_ENDPOINT = "endpoint"
+private const val KEY_MODEL = "model"
+private const val KEY_API_KEY = "api_key"
+private const val KEY_LAST_TASK = "last_task"
+private const val KEY_HISTORY_JSON = "history_json"
+
+private data class HistoryEntry(
+    val time: String,
+    val task: String,
+    val step: Int,
+    val summary: String
+)
+
+private class StorageManager(context: Context) {
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun loadString(key: String, defaultValue: String): String =
+        prefs.getString(key, defaultValue) ?: defaultValue
+
+    fun saveString(key: String, value: String) {
+        prefs.edit().putString(key, value).apply()
+    }
+
+    fun loadHistory(): List<HistoryEntry> {
+        val raw = prefs.getString(KEY_HISTORY_JSON, "[]") ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(
+                        HistoryEntry(
+                            time = obj.optString("time", ""),
+                            task = obj.optString("task", ""),
+                            step = obj.optInt("step", 0),
+                            summary = obj.optString("summary", "")
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun appendHistory(entry: HistoryEntry, maxItems: Int = 80): List<HistoryEntry> {
+        val updated = (loadHistory() + entry).takeLast(maxItems)
+        val arr = JSONArray()
+        for (item in updated) {
+            arr.put(
+                JSONObject()
+                    .put("time", item.time)
+                    .put("task", item.task)
+                    .put("step", item.step)
+                    .put("summary", item.summary)
+            )
+        }
+        prefs.edit().putString(KEY_HISTORY_JSON, arr.toString()).apply()
+        return updated
+    }
+
+    fun clearHistory() {
+        prefs.edit().putString(KEY_HISTORY_JSON, "[]").apply()
+    }
+}
+
+private fun nowTime(): String =
+    SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,30 +136,82 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun AgentScreen() {
+    val context = LocalContext.current
+    val storage = remember(context) { StorageManager(context) }
     val scope = rememberCoroutineScope()
-    var bridgeUrl by remember { mutableStateOf("http://127.0.0.1:8765") }
-    var task by remember { mutableStateOf("") }
-    var endpoint by remember { mutableStateOf("https://api.openai.com/v1") }
-    var model by remember { mutableStateOf("gpt-4o-mini") }
-    var apiKey by remember { mutableStateOf("") }
+
+    var bridgeUrl by remember {
+        mutableStateOf(storage.loadString(KEY_BRIDGE_URL, "http://127.0.0.1:8765"))
+    }
+    var endpoint by remember {
+        mutableStateOf(storage.loadString(KEY_ENDPOINT, "https://api.openai.com/v1"))
+    }
+    var model by remember {
+        mutableStateOf(storage.loadString(KEY_MODEL, "gpt-4o-mini"))
+    }
+    var apiKey by remember {
+        mutableStateOf(storage.loadString(KEY_API_KEY, ""))
+    }
+    var task by remember {
+        mutableStateOf(storage.loadString(KEY_LAST_TASK, ""))
+    }
+    var history by remember { mutableStateOf(storage.loadHistory()) }
+
     var bridgeStatus by remember { mutableStateOf("Проверка не выполнялась") }
     var providerStatus by remember { mutableStateOf("OpenAI-совместимый · $model") }
     var currentStep by remember { mutableStateOf("Ожидание запуска") }
     var reasoning by remember { mutableStateOf("—") }
     var selectedAction by remember { mutableStateOf("—") }
-    var log by remember { mutableStateOf("Готово к работе.") }
+    var log by remember {
+        mutableStateOf(
+            if (history.isEmpty()) "Готово к работе."
+            else "Загружена история (${history.size} записей). Готово к работе."
+        )
+    }
+    var overlayStatus by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)) {
+                "Разрешено"
+            } else {
+                "Не выдано"
+            }
+        )
+    }
     var running by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
+
+    fun persistSettings() {
+        storage.saveString(KEY_BRIDGE_URL, bridgeUrl.trim())
+        storage.saveString(KEY_ENDPOINT, endpoint.trim())
+        storage.saveString(KEY_MODEL, model.trim())
+        storage.saveString(KEY_API_KEY, apiKey.trim())
+        storage.saveString(KEY_LAST_TASK, task)
+    }
 
     fun appendLog(line: String) {
         val lines = (log + "\n" + line).lines().takeLast(150)
         log = lines.joinToString("\n")
     }
 
+    fun recordMemory(stepNum: Int, summary: String) {
+        history = storage.appendHistory(
+            HistoryEntry(
+                time = nowTime(),
+                task = task.trim(),
+                step = stepNum,
+                summary = summary.take(240)
+            )
+        )
+    }
+
     fun startAgent() {
         if (running || task.isBlank()) return
+        persistSettings()
         running = true
         log = "Цикл агента запущен."
+        val recentMemory = history.takeLast(6).joinToString("\n") {
+            "- [${it.time}] шаг ${it.step} (${it.task}):${it.summary}"
+        }
         job = scope.launch {
             val bridge = BridgeClient8765(bridgeUrl)
             val llm = OpenAiCompatibleClient(endpoint, apiKey)
@@ -86,23 +221,25 @@ private fun AgentScreen() {
                     step++
                     currentStep = "$step из 50"
                     try {
-                        val health = withContext(Dispatchers.IO) { bridge.health() }
+                        withContext(Dispatchers.IO) { bridge.health() }
                         bridgeStatus = "Подключён · :8765"
                         val screen = withContext(Dispatchers.IO) { bridge.screen() }
                         val result = withContext(Dispatchers.IO) {
-                            llm.nextAction(model, task, screen, step)
+                            llm.nextAction(model, task, screen, step, recentMemory)
                         }
                         reasoning = result.reasoning.ifBlank { "Агент не предоставил объяснение." }
                         selectedAction = if (result.done) "Завершить задачу" else result.action.toString()
                         providerStatus = "Доступен · OpenAI-совместимый · $model"
                         appendLog("Шаг $step: получено решение агента.")
                         if (result.done) {
+                            recordMemory(step, "Завершено: $reasoning")
                             appendLog("Агент сообщил о завершении задачи.")
                             break
                         }
                         val response = withContext(Dispatchers.IO) {
                             bridge.action(result.action.getString("type"), result.action)
                         }
+                        recordMemory(step, "$selectedAction ->${response.take(120)}")
                         appendLog("Мост: ${response.take(400)}")
                         delay(700)
                     } catch (e: CancellationException) {
@@ -110,7 +247,8 @@ private fun AgentScreen() {
                     } catch (e: Exception) {
                         bridgeStatus = "Ошибка подключения/запроса"
                         providerStatus = "Ошибка · OpenAI-совместимый · $model"
-                        appendLog("Ошибка на шаге $step: ${e.message ?: e.javaClass.simpleName}")
+                        recordMemory(step, "Ошибка: ${e.message ?: e.javaClass.simpleName}")
+                        appendLog("Ошибка на шаге $step:${e.message ?: e.javaClass.simpleName}")
                         break
                     }
                 }
@@ -123,37 +261,54 @@ private fun AgentScreen() {
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("NoVasPhoneUse", style = MaterialTheme.typography.headlineMedium)
         Text("Локальный мост: $bridgeStatus")
         Text("LLM-провайдер: $providerStatus")
+        Text("Поверх других окон (Overlay): $overlayStatus")
 
         OutlinedTextField(
             value = bridgeUrl,
-            onValueChange = { bridgeUrl = it },
+            onValueChange = {
+                bridgeUrl = it
+                storage.saveString(KEY_BRIDGE_URL, it.trim())
+            },
             label = { Text("Адрес моста") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
         OutlinedTextField(
             value = endpoint,
-            onValueChange = { endpoint = it },
+            onValueChange = {
+                endpoint = it
+                storage.saveString(KEY_ENDPOINT, it.trim())
+            },
             label = { Text("URL OpenAI-совместимого API") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
         OutlinedTextField(
             value = model,
-            onValueChange = { model = it },
+            onValueChange = {
+                model = it
+                providerStatus = "OpenAI-совместимый · $model"
+                storage.saveString(KEY_MODEL, it.trim())
+            },
             label = { Text("Модель") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
         OutlinedTextField(
             value = apiKey,
-            onValueChange = { apiKey = it },
+            onValueChange = {
+                apiKey = it
+                storage.saveString(KEY_API_KEY, it.trim())
+            },
             label = { Text("API-ключ") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
@@ -161,38 +316,101 @@ private fun AgentScreen() {
         )
         OutlinedTextField(
             value = task,
-            onValueChange = { task = it },
+            onValueChange = {
+                task = it
+                storage.saveString(KEY_LAST_TASK, it)
+            },
             label = { Text("Задача для агента") },
             placeholder = { Text("Например: открой настройки и найди раздел Wi-Fi") },
             modifier = Modifier.fillMaxWidth(),
             minLines = 2
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { startAgent() }, enabled = !running && task.isNotBlank()) {
-                Text("Запустить")
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { startAgent() },
+                enabled = !running && task.isNotBlank(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Text("Запустить", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
-            Button(onClick = {
-                running = false
-                job?.cancel()
-                appendLog("Запрошена остановка цикла.")
-            }, enabled = running) {
-                Text("Остановить")
+            Button(
+                onClick = {
+                    running = false
+                    job?.cancel()
+                    appendLog("Запрошена остановка цикла.")
+                },
+                enabled = running,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Text("Остановить", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
-            Button(onClick = {
-                scope.launch {
-                    bridgeStatus = try {
-                        withContext(Dispatchers.IO) { BridgeClient8765(bridgeUrl).health() }
-                        "Подключён · :8765"
-                    } catch (e: Exception) {
-                        "Не подключён: ${e.message ?: "ошибка запроса"}"
+            Button(
+                onClick = {
+                    persistSettings()
+                    scope.launch {
+                        bridgeStatus = try {
+                            withContext(Dispatchers.IO) { BridgeClient8765(bridgeUrl).health() }
+                            "Подключён · :8765"
+                        } catch (e: Exception) {
+                            "Не подключён: ${e.message ?: "ошибка запроса"}"
+                        }
                     }
-                }
-            }) { Text("Проверить мост") }
+                },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Text("Проверить мост", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    storage.clearHistory()
+                    history = emptyList()
+                    appendLog("Память и история очищены.")
+                },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text("Очистить память", maxLines = 1, softWrap = false)
+            }
+            OutlinedButton(
+                onClick = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                        context.startActivity(intent)
+                    } else {
+                        overlayStatus = "Разрешено"
+                        appendLog("Разрешение на показ поверх других окон уже выдано.")
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text("Разрешить оверлей", maxLines = 1, softWrap = false)
+            }
         }
 
         InfoCard("Текущий шаг", currentStep)
         InfoCard("Рассуждение агента", reasoning)
         InfoCard("Выбранное действие", selectedAction)
+
+        val historyText = if (history.isEmpty()) {
+            "История пока пуста."
+        } else {
+            history.takeLast(15).joinToString("\n") {
+                "[${it.time}] шаг ${it.step} · ${it.task.take(40)}:${it.summary}"
+            }
+        }
+        InfoCard("Память и история (${history.size})", historyText)
         InfoCard("Журнал выполнения", log)
         Spacer(Modifier.height(12.dp))
     }
@@ -224,7 +442,13 @@ private class OpenAiCompatibleClient(endpoint: String, private val apiKey: Strin
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    fun nextAction(model: String, task: String, screen: String, step: Int): AgentDecision {
+    fun nextAction(
+        model: String,
+        task: String,
+        screen: String,
+        step: Int,
+        recentMemory: String = ""
+    ): AgentDecision {
         require(baseUrl.startsWith("https://") || baseUrl.startsWith("http://")) {
             "Укажите корректный URL API, начинающийся с http:// или https://"
         }
@@ -238,7 +462,8 @@ private class OpenAiCompatibleClient(endpoint: String, private val apiKey: Strin
             Если задача завершена, верни {"reasoning":"...","done":true,"action":{"type":"back"}}.
             Не утверждай, что действие выполнено, пока не увидел результат на экране. Используй только сведения из описания экрана.
         """.trimIndent()
-        val userPrompt = "Задача пользователя: $task\nНомер шага: $step\nОписание/данные текущего экрана:\n${screen.take(14000)}"
+        val memoryBlock = if (recentMemory.isBlank()) "" else "\nНедавняя память прошлых шагов:\n$recentMemory"
+        val userPrompt = "Задача пользователя: $task\nНомер шага: $step$memoryBlock\nОписание/данные текущего экрана:\n${screen.take(14000)}"
         val messages = JSONArray()
             .put(JSONObject().put("role", "system").put("content", systemPrompt))
             .put(JSONObject().put("role", "user").put("content", userPrompt))
@@ -256,7 +481,7 @@ private class OpenAiCompatibleClient(endpoint: String, private val apiKey: Strin
         client.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw IllegalStateException("LLM вернул HTTP ${response.code}: ${body.take(600)}")
+                throw IllegalStateException("LLM вернул HTTP ${response.code}:${body.take(600)}")
             }
             val content = JSONObject(body)
                 .getJSONArray("choices")
