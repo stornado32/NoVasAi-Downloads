@@ -514,6 +514,7 @@ private fun AgentScreen() {
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Text("Очистить память", maxLines = 1, softWrap = false)
+            }
             OutlinedButton(
                 onClick = {
                     if (!canDrawOverlayNow(context)) {
@@ -521,7 +522,6 @@ private fun AgentScreen() {
                             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                             Uri.parse("package:${context.packageName}")
                         )
-                }
                         context.startActivity(intent)
                     } else {
                         overlayGranted = true
