@@ -22,11 +22,15 @@ class BridgeClient8765(baseUrl: String = "http://127.0.0.1:8765") {
     /** Возвращает описание/данные снимка как исходный JSON или текст моста. */
     fun screen(): String {
         var lastError: Exception? = null
-        for (path in listOf("/screen", "/snapshot")) {
-            try {
-                return get(path)
-            } catch (e: Exception) {
-                lastError = e
+        val bases = listOf(baseUrl, "http://127.0.0.1:45287").distinct()
+        for (b in bases) {
+            for (path in listOf("/screen", "/snapshot")) {
+                try {
+                    val req = Request.Builder().url(b.trimEnd('/') + path).get().build()
+                    return execute(req)
+                } catch (e: Exception) {
+                    lastError = e
+                }
             }
         }
         throw IllegalStateException("Не удалось получить экран через /screen или /snapshot", lastError)

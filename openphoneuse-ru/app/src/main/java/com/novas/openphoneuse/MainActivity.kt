@@ -237,9 +237,13 @@ private fun AgentScreen() {
         log = lines.joinToString("\n")
     }
 
-    fun syncOverlay(status: String) {
+    fun syncOverlay(status: String, isError: Boolean = false) {
         if (OverlayService.isRunning) {
-            OverlayService.updateStatus(context, status)
+            if (isError) {
+                OverlayService.updateStatus(context, status, NvpuState.ERROR)
+            } else {
+                OverlayService.updateStatus(context, status, NvpuState.RUNNING)
+            }
         }
     }
 
@@ -317,7 +321,7 @@ private fun AgentScreen() {
                         providerStatus = "Ошибка · OpenAI-совместимый · $model"
                         recordMemory(step, "Ошибка: $errText")
                         appendLog("Ошибка на шаге $step: $errText")
-                        syncOverlay("NoVas · Ошибка")
+                        syncOverlay("NoVas · Ошибка", isError = true)
                         break
                     }
                 }
