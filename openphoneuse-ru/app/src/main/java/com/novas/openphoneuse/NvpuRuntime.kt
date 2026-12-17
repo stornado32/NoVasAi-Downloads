@@ -1,26 +1,16 @@
 package com.novas.openphoneuse
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
-import android.content.Context
-import android.content.Intent
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.os.Build
-import android.os.Handler
-import android.os.IBinder
-import android.os.Looper
+import android.app.*
+import android.content.*
+import android.net.*
+import android.os.*
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.util.*
 
 enum class NvpuState { READY, RUNNING, ERROR }
 
@@ -28,165 +18,167 @@ object NvpuRuntime {
     const val CH_ID = "nvpu_status_channel"
     private val logFile: File get() = File("/sdcard/Download/NVPU.txt")
     private val settingsFile: File get() = File("/sdcard/Download/NVPU_settings.json")
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var reconnectRunnable: Runnable? = null
+    private val h = Handler(Looper.getMainLooper())
+    private var rec: Runnable? = null
 
-    @Volatile var currentState: NvpuState = NvpuState.READY
+    @Volatile
+    var state: NvpuState = NvpuState.READY
         private set
 
-    private fun nowStr(): String =
+    private fun now(): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
 
     @Synchronized
-    fun appendLog(category: String, message: String, appContext: Context? = null) {
-        val line = "[${nowStr()}] [$category] $message\n"
+    fun log(tag: String, msg: String, ctx: Context? = null) {
+        val line = "[${now()}] [$tag] $msg\n"
         try {
             logFile.parentFile?.mkdirs()
             logFile.appendText(line, Charsets.UTF_8)
         } catch (_: Exception) {
-            appContext?.let {
-                try { File(it.filesDir, "NVPU.txt").appendText(line, Charsets.UTF_8) } catch (_: Exception) {}
+            ctx?.let {
+                try {
+                    File(it.filesDir, "NVPU.txt").appendText(line, Charsets.UTF_8)
+                } catch (_: Exception) {}
             }
         }
     }
 
-    fun setState(context: Context, state: NvpuState, statusText: String? = null) {
-        currentState = state
-        val msg = statusText ?: when (state) {
+    fun setState(ctx: Context, s: NvpuState, txt: String? = null) {
+        state = s
+        val m = txt ?: when (s) {
             NvpuState.READY -> "NVPU · Готов к работе"
             NvpuState.RUNNING -> "NVPU · Выполняется задача"
             NvpuState.ERROR -> "NVPU · Проблема или обрыв связи"
         }
-        appendLog("STATE", "${state.name}: $msg", context)
-        try { OverlayService.updateStatus(context, msg, state) } catch (_: Exception) {}
+        log("STATE", "${s.name}: $m", ctx)
+        try {
+            OverlayService.updateStatus(ctx, m, s)
+        } catch (_: Exception) {}
     }
 
-    fun ensureChannel(context: Context) {
+    fun ensureCh(ctx: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val ch = NotificationChannel(CH_ID, "NVPU — статус, фон и связь", NotificationManager.IMPORTANCE_LOW)
-            nm.createNotificationChannel(ch)
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(
+                NotificationChannel(CH_ID, "NVPU статус и связь", NotificationManager.IMPORTANCE_LOW)
+            )
         }
     }
 
-    fun buildStatusNotification(context: Context, title: String, text: String, ongoing: Boolean = false): Notification {
-        ensureChannel(context)
+    fun buildNotif(ctx: Context, t: String, txt: String, ongoing: Boolean = false): Notification {
+        ensureCh(ctx)
         val pi = PendingIntent.getActivity(
-            context, 10,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ctx, 10,
+            Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(context, CH_ID)
+        return NotificationCompat.Builder(ctx, CH_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(title)
-            .setContentText(text)
+            .setContentTitle(t)
+            .setContentText(txt)
             .setOngoing(ongoing)
             .setContentIntent(pi)
             .build()
     }
 
-    fun notifyLaunch(context: Context) {
-        ensureChannel(context)
-        appendLog("LIFECYCLE", "Запуск NVPU", context)
-        val notif = buildStatusNotification(
-            context,
-            "NVPU запущен",
-            "Фоновый режим активен · лог: /sdcard/Download/NVPU.txt",
-            ongoing = false
-        )
-        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(7001, notif)
+    fun notifyLaunch(ctx: Context) {
+        log("LIFECYCLE", "Запуск NVPU", ctx)
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(7001, buildNotif(ctx, "NVPU запущен", "Фон и лог /sdcard/Download/NVPU.txt активны"))
         try {
-            val svc = Intent(context, NvpuNotifierService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(svc)
-            else context.startService(svc)
+            val i = Intent(ctx, NvpuNotifierService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i)
+            else ctx.startService(i)
         } catch (_: Exception) {}
     }
 
-    fun notifyConnectionEvent(context: Context, title: String, text: String, isError: Boolean) {
-        ensureChannel(context)
-        appendLog(if (isError) "DISCONNECT" else "RECONNECT", "$title — $text", context)
-        val notif = NotificationCompat.Builder(context, CH_ID)
-            .setSmallIcon(if (isError) android.R.drawable.stat_notify_error else android.R.drawable.stat_notify_sync)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setAutoCancel(!isError)
+    fun notifyConn(ctx: Context, t: String, txt: String, err: Boolean) {
+        log(if (err) "DISCONNECT" else "RECONNECT", "$t — $txt", ctx)
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val icon = if (err) android.R.drawable.stat_notify_error else android.R.drawable.stat_notify_sync
+        val n = NotificationCompat.Builder(ctx, CH_ID)
+            .setSmallIcon(icon)
+            .setContentTitle(t)
+            .setContentText(txt)
+            .setAutoCancel(!err)
             .build()
-        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(7002, notif)
+        nm.notify(7002, n)
     }
 
-    fun hasInternet(context: Context): Boolean = try {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val cap = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) } ?: return false
-        cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    fun hasNet(ctx: Context): Boolean = try {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
     } catch (_: Exception) { false }
 
-    fun isBridgeReachable(): Boolean = try {
-        val conn = (URL("http://127.0.0.1:8766/health").openConnection() as HttpURLConnection).apply {
-            connectTimeout = 1500; readTimeout = 1500
+    fun bridgeOk(): Boolean = try {
+        val c = (URL("http://127.0.0.1:8766/health").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 1500
+            readTimeout = 1500
         }
-        val ok = conn.responseCode == 200
-        conn.disconnect()
+        val ok = c.responseCode == 200
+        c.disconnect()
         ok
     } catch (_: Exception) { false }
 
-    fun startReconnectLoop(context: Context, onRecovered: (() -> Unit)? = null) {
-        if (reconnectRunnable != null) return
-        setState(context, NvpuState.ERROR, "NVPU · Обрыв связи, реконнект...")
-        notifyConnectionEvent(context, "NVPU: обрыв связи", "Потеряна связь. Выполняется реконнект...", true)
-        var attempt = 0
+    fun startReconnectLoop(ctx: Context, onOk: (() -> Unit)? = null) {
+        if (rec != null) return
+        setState(ctx, NvpuState.ERROR, "NVPU · Обрыв связи, реконнект...")
+        notifyConn(ctx, "NVPU: обрыв связи", "Потеряна связь. Реконнект...", true)
+        var n = 0
         val r = object : Runnable {
             override fun run() {
-                attempt++
+                n++
                 Thread {
-                    val netOk = hasInternet(context)
-                    val bridgeOk = isBridgeReachable()
-                    mainHandler.post {
-                        if (netOk || bridgeOk) {
-                            reconnectRunnable = null
-                            setState(context, NvpuState.READY, "NVPU · Связь восстановлена")
-                            notifyConnectionEvent(context, "NVPU: связь восстановлена", "Попыток: $attempt", false)
-                            onRecovered?.invoke()
+                    val net = hasNet(ctx)
+                    val br = bridgeOk()
+                    h.post {
+                        if (net || br) {
+                            rec = null
+                            setState(ctx, NvpuState.READY, "NVPU · Связь восстановлена")
+                            notifyConn(ctx, "NVPU: связь восстановлена", "Попыток: $n", false)
+                            onOk?.invoke()
                         } else {
-                            appendLog("RECONNECT", "Попытка #$attempt (сеть=$netOk, мост=$bridgeOk)", context)
-                            mainHandler.postDelayed(this, 4000L)
+                            log("RECONNECT", "Попытка #$n (сеть=$net, мост=$br)", ctx)
+                            h.postDelayed(this, 4000L)
                         }
                     }
                 }.start()
             }
         }
-        reconnectRunnable = r
-        mainHandler.postDelayed(r, 1500L)
+        rec = r
+        h.postDelayed(r, 1500L)
     }
 
     @Synchronized
-    fun saveExternalSettings(context: Context, data: Map<String, Any?>) {
+    fun saveSettings(ctx: Context, data: Map<String, Any?>) {
         try {
-            val obj = JSONObject()
-            for ((k, v) in data) if (v != null) obj.put(k, v)
-            obj.put("saved_at", nowStr())
+            val o = JSONObject()
+            for ((k, v) in data) if (v != null) o.put(k, v)
+            o.put("saved_at", now())
             settingsFile.parentFile?.mkdirs()
-            settingsFile.writeText(obj.toString(2), Charsets.UTF_8)
-            context.getSharedPreferences("nvpu_prefs", Context.MODE_PRIVATE)
-                .edit().putString("last_settings_json", obj.toString()).apply()
-            appendLog("SETTINGS", "Сохранено в ${settingsFile.absolutePath}", context)
+            settingsFile.writeText(o.toString(2), Charsets.UTF_8)
+            ctx.getSharedPreferences("nvpu_prefs", Context.MODE_PRIVATE)
+                .edit().putString("last_json", o.toString()).apply()
+            log("SETTINGS", "Сохранено в ${settingsFile.absolutePath}", ctx)
         } catch (e: Exception) {
-            appendLog("ERROR", "Сохранение настроек: ${e.message}", context)
+            log("ERROR", "Сохранение настроек: ${e.message}", ctx)
         }
     }
 
     @Synchronized
-    fun loadExternalSettings(context: Context): JSONObject {
+    fun loadSettings(ctx: Context): JSONObject {
         try {
             if (settingsFile.exists() && settingsFile.length() > 0) {
                 val raw = settingsFile.readText(Charsets.UTF_8)
-                context.getSharedPreferences("nvpu_prefs", Context.MODE_PRIVATE)
-                    .edit().putString("last_settings_json", raw).apply()
-                appendLog("SETTINGS", "Загружено из ${settingsFile.absolutePath}", context)
+                ctx.getSharedPreferences("nvpu_prefs", Context.MODE_PRIVATE)
+                    .edit().putString("last_json", raw).apply()
+                log("SETTINGS", "Загружено из ${settingsFile.absolutePath}", ctx)
                 return JSONObject(raw)
             }
         } catch (_: Exception) {}
-        val fb = context.getSharedPreferences("nvpu_prefs", Context.MODE_PRIVATE)
-            .getString("last_settings_json", "{}") ?: "{}"
+        val fb = ctx.getSharedPreferences("nvpu_prefs", Context.MODE_PRIVATE)
+            .getString("last_json", "{}") ?: "{}"
         return try { JSONObject(fb) } catch (_: Exception) { JSONObject() }
     }
 }
@@ -194,13 +186,9 @@ object NvpuRuntime {
 class NvpuNotifierService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notif = NvpuRuntime.buildStatusNotification(
-            this,
-            "NVPU работает в фоне",
-            "Мониторинг и запись лога в /sdcard/Download/NVPU.txt",
-            ongoing = true
-        )
-        try { startForeground(7003, notif) } catch (_: Exception) {}
+        try {
+            startForeground(7003, NvpuRuntime.buildNotif(this, "NVPU в фоне", "Лог в /sdcard/Download/NVPU.txt", true))
+        } catch (_: Exception) {}
         return START_STICKY
     }
 }
