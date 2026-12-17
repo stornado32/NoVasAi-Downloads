@@ -22,8 +22,11 @@ object NvpuRuntime {
     private var rec: Runnable? = null
 
     @Volatile
-    var state: NvpuState = NvpuState.READY
+    var currentState: NvpuState = NvpuState.READY
         private set
+
+    val state: NvpuState
+        get() = currentState
 
     private fun now(): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
@@ -43,8 +46,13 @@ object NvpuRuntime {
         }
     }
 
+    fun appendLog(cat: String, msg: String, ctx: Context? = null) = log(cat, msg, ctx)
+    fun logThought(ctx: Context, t: String) { if (t.isNotBlank()) log("THOUGHT", t.trim(), ctx) }
+    fun logAction(ctx: Context, a: String) { if (a.isNotBlank()) log("ACTION", a.trim(), ctx) }
+    fun logResult(ctx: Context, r: String) { if (r.isNotBlank()) log("RESULT", r.trim(), ctx) }
+
     fun setState(ctx: Context, s: NvpuState, txt: String? = null) {
-        state = s
+        currentState = s
         val m = txt ?: when (s) {
             NvpuState.READY -> "NVPU · Готов к работе"
             NvpuState.RUNNING -> "NVPU · Выполняется задача"
@@ -166,6 +174,8 @@ object NvpuRuntime {
         }
     }
 
+    fun saveExternalSettings(ctx: Context, data: Map<String, Any?>) = saveSettings(ctx, data)
+
     @Synchronized
     fun loadSettings(ctx: Context): JSONObject {
         try {
@@ -181,6 +191,8 @@ object NvpuRuntime {
             .getString("last_json", "{}") ?: "{}"
         return try { JSONObject(fb) } catch (_: Exception) { JSONObject() }
     }
+
+    fun loadExternalSettings(ctx: Context): JSONObject = loadSettings(ctx)
 }
 
 class NvpuNotifierService : Service() {

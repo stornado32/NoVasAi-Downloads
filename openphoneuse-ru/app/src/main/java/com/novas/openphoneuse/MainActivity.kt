@@ -513,9 +513,7 @@ private fun AgentScreen() {
                 },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                SelectionContainer {
-                    Text("Очистить память", maxLines = 1, softWrap = false)
-            }
+                Text("Очистить память", maxLines = 1, softWrap = false)
             OutlinedButton(
                 onClick = {
                     if (!canDrawOverlayNow(context)) {
