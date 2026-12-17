@@ -309,10 +309,14 @@ private fun AgentScreen() {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        val errText = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                        val timeNow = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+                        bridgeCheckState = "error"
                         bridgeStatus = "Ошибка подключения/запроса"
+                        bridgeCheckDetail = "[$timeNow] Ошибка: ${errText.take(120)}"
                         providerStatus = "Ошибка · OpenAI-совместимый · $model"
-                        recordMemory(step, "Ошибка: ${e.message ?: e.javaClass.simpleName}")
-                        appendLog("Ошибка на шаге $step:${e.message ?: e.javaClass.simpleName}")
+                        recordMemory(step, "Ошибка: $errText")
+                        appendLog("Ошибка на шаге $step: $errText")
                         syncOverlay("NoVas · Ошибка")
                         break
                     }
