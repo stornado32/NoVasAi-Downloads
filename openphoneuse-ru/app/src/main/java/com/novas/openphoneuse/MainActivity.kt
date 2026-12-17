@@ -339,6 +339,7 @@ private fun AgentScreen() {
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("NoVasPhoneUse", style = MaterialTheme.typography.headlineMedium)
+        Text("E2E Build: Termux + GitHub + OpenMind", style = MaterialTheme.typography.labelSmall)
 
         data class BridgeVisual(
             val bg: Color,
